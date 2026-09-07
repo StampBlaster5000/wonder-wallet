@@ -644,7 +644,16 @@ function signProviderPsbt(psbtHexOrB64, opts, mnemonic, passphrase = '', account
       if (!sg) throw new Error('input_not_ours:' + i); // never sign an input none of our keys owns
       chosen[i] = sg;
       if (inp.sighashType != null && SAFE.indexOf(Number(inp.sighashType)) < 0) throw new Error('sighash_not_allowed:0x' + Number(inp.sighashType).toString(16));
-      if (sg.t === 'legacy') { const d = hex.encode(inp.txid), ph = prevTxs[d]; if (!ph) throw new Error('missing_prevtx:' + d); verifyLegacyPrevout(ph, d, inp.index, null); tx.updateInput(i, { nonWitnessUtxo: hex.decode(ph) }); }
+      if (sg.t === 'legacy') {
+        const d = hex.encode(inp.txid), ph = prevTxs[d];
+        if (ph) { verifyLegacyPrevout(ph, d, inp.index, null); tx.updateInput(i, { nonWitnessUtxo: hex.decode(ph) }); }
+        else if (!inp.nonWitnessUtxo) throw new Error('missing_prevtx:' + d);
+        // else: the PSBT already embeds this input's previous tx as nonWitnessUtxo (BIP-174).
+        // @scure's signer enforces that its txid matches the prevout ("nonWitnessUtxo: wrong
+        // txid") before producing a signature — the same amount-integrity guarantee
+        // verifyLegacyPrevout gives — so Wonder can sign legacy inputs from any well-formed
+        // PSBT without a separately-plumbed prevTxs map. (Robustness: benefits every dApp.)
+      }
       else if (sg.t === 'nestedSegwit') tx.updateInput(i, { redeemScript: sg.p.redeemScript });
       else if (sg.t === 'taproot') tx.updateInput(i, { tapInternalKey: sg.p.tapInternalKey });
     }
@@ -1305,7 +1314,7 @@ const WonderCore = {
   isCwPhrase, cwSeedHex, cwDeriveAddrs, // Counterwallet / FreeWallet legacy passphrase (Electrum-v1)
   send, signMessage, signMessageImported, signCp, signStamp, psbtInputs, decodeTxOutputs, addrHash, sendEvm, sendSol, sendSpl, sendCnft, ethPersonalSign, buildSend, buildUnsignedSend, signMessageBIP322, bip322SignWithKey, bsmSignWithKey, signCpPsbt, signStampPsbt, signEvm,
   personalSign, personalSignWithKey, buildSolTransfer, buildSplTransfer, buildCnftTransfer, erc20TransferData, erc20ApproveData, estimateVsize, buildHwSend, finalizeHwSend, txidOf,
-  ethSignTypedData, eip712Digest, signTypedDataWithKey, btcNet, btcPaths, version: '0.11.0', // 0.11.0: Counterwallet/FreeWallet passphrase support
+  ethSignTypedData, eip712Digest, signTypedDataWithKey, btcNet, btcPaths, version: '0.11.1', // 0.11.1: legacy inputs sign from a PSBT's own nonWitnessUtxo (no separate prevTxs needed) | 0.11.0: Counterwallet/FreeWallet passphrase support
 };
 
 // SECURITY (audit H1/H3): expose only the minimal app API on `window` — NOT the raw-key
