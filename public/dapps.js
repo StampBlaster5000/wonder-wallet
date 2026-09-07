@@ -177,7 +177,7 @@
     const I = act === 'xcp69'
       ? { t: 'XCP-69 · fair launches', d: 'Browse and mint 69-minter fair launches — and create your own conformant launch. Self-custodial: composed on Counterparty, signed in your browser, no site to trust.' }
       : { t: 'Market · Counterparty AMM', d: 'Swap (pool + order-book routed), provide liquidity (add / remove), place limit orders, and buy from dispensers with cheapest-first routing — powered by Counterparty pools, signed in your browser.' };
-    modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">${I.t}</h3><div class="cp-addr">Coming to Wonder Terminal</div></div><button class="mini" id="csX">Close</button></div>
+    modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">${I.t}</h3><div class="cp-addr">Coming to Wonder Terminal</div></div><button class="m-close-x" id="csX" title="Close" aria-label="Close">✕</button></div>
       <p class="fine" style="margin:10px 0">${I.d}</p>
       <div class="dapp-note" style="margin-top:6px;color:var(--gold2)">🛠 Building this now — landing in an upcoming Terminal drop.</div>`);
     const x = $('#csX'); if (x) x.onclick = () => { const m = $('#dappmodal'); if (m) m.hidden = true; };
@@ -187,7 +187,7 @@
   function fairmintMenu() {
     const a = window.__activeAccount, conn = window.__connectedWallet, CA = window.CpActions;
     const btc = a ? (a.btcAddress || (a.bitcoin && a.bitcoin.nativeSegwit && a.bitcoin.nativeSegwit.address)) : null;
-    modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Fairmint</h3><div class="cp-addr">Counterparty fair-mint pools · XCP-69 fair launches</div></div><button class="mini" id="fmX">Close</button></div>
+    modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Fairmint</h3><div class="cp-addr">Counterparty fair-mint pools · XCP-69 fair launches</div></div><button class="m-close-x" id="fmX" title="Close" aria-label="Close">✕</button></div>
       <div class="cp-grid" style="grid-template-columns:1fr">
         <button class="cp-act" data-fm="fairminter"><span class="cp-ic">⚒</span>Fairminter (create)</button>
         <button class="cp-act" data-fm="fairmint"><span class="cp-ic">⛏</span>Fairmint (mint)</button>
@@ -266,7 +266,7 @@
   function openConnect() {
     if (isMobile()) closeDrawer();
     modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Connect a dApp</h3>
-      <div class="cp-addr">Pair over WalletConnect — or use the desktop extension for direct provider injection</div></div><button class="mini" id="wcX">Close</button></div>
+      <div class="cp-addr">Pair over WalletConnect — or use the desktop extension for direct provider injection</div></div><button class="m-close-x" id="wcX" title="Close" aria-label="Close">✕</button></div>
       <p class="fine" style="margin:10px 0">Paste a <b>WalletConnect</b> URI from any dApp to pair. On the desktop <b>extension</b>, Wonder Wallet also injects providers directly — <b>EIP-1193</b> (Ethereum), <b>PSBT / BIP-322</b> (Counterparty/Stamps) and the <b>Solana Wallet Standard</b> — a rare tri-chain capability.</p>
       <div class="row"><input id="wcUri" class="m-in" placeholder="wc:… (WalletConnect URI)" spellcheck="false"/><button class="primary" id="wcPair">Pair</button></div>
       <div id="wcStatus" class="statusline" hidden></div>

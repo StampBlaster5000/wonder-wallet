@@ -69,7 +69,7 @@
         <button class="ghost" id="bkImport">Restore from file…</button>
       </div>
       <input type="file" id="bkFile" accept="application/json,.json" hidden />
-      <button class="modal-x" id="bkx">Close</button>`);
+      <button class="m-close-x" id="bkx" title="Close" aria-label="Close">✕</button>`);
     const setS = (cls, txt) => { const s = $('#bkStatus'); s.hidden = false; s.className = 'statusline ' + cls; s.innerHTML = txt; };
     $('#bkx').onclick = close;
 

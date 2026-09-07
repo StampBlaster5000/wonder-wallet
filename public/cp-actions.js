@@ -186,10 +186,8 @@
     $('#cpCard').className = 'modal-card' + (wide ? ' cc-card' : '');
     $('#cpCard').innerHTML = html; m.hidden = false; return $('#cpCard');
   }
-  // Hub-aware exit: when launched from the dApp dashboard, closing returns there and the
-  // exit control reads "‹ Dashboard"; otherwise it's a plain "Close".
-  const fromHub = () => !!(window.DappDashboard && window.DappDashboard.fromHub && window.DappDashboard.fromHub());
-  const exitLabel = () => (fromHub() ? '‹ Dashboard' : 'Close');
+  // Every CP window closes via the top-right ✕; when launched from the dApp dashboard, closing
+  // returns there (returnToHub), otherwise it just dismisses the modal.
   function close() { const m = $('#cpmodal'); if (m) m.hidden = true; if (window.DappDashboard && window.DappDashboard.returnToHub) window.DappDashboard.returnToHub(); }
   // Back to whoever launched this tool (e.g. the asset-detail window): hide OUR modal, then run the
   // callback — which opens its own modal. No returnToHub side-effect. One-shot (clears the target).
@@ -205,11 +203,10 @@
     BACK_FN = null; // opening the hub clears any per-launch back target
     const grid = Object.entries(ACTIONS).map(([k, a]) => `<button class="cp-act" data-k="${k}"><span class="cp-ic">${a.icon}</span>${a.label}</button>`).join('')
       + `<button class="cp-act" data-adhub="1"><span class="cp-ic">🔗</span>Attach / Detach</button>`; // bind an asset to a UTXO / release it
-    modal(`<h3 class="m-title">Counterparty actions</h3>
+    modal(`<button class="m-close-x" id="cpx" title="Close" aria-label="Close">✕</button><h3 class="m-title" style="padding-right:34px">Counterparty actions</h3>
       ${srcSelectorHtml()}
       <div id="cpStatus" class="cp-status">Checking pending Counterparty txs…</div>
-      <div class="cp-grid">${grid}</div>
-      <button class="modal-x" id="cpx">${exitLabel()}</button>`);
+      <div class="cp-grid">${grid}</div>`);
     $('#cpx').onclick = close;
     const sel = $('#cpSrcSel');
     if (sel) sel.onchange = () => { const bb = acctBtc(); FROM_TYPE = sel.value; FROM = bb[FROM_TYPE].address; WALLET_ASSETS = null; const a = $('#cpSrcAddr'); if (a) a.textContent = FROM; refreshMempool(); };
@@ -610,7 +607,7 @@
   function dexConnected(conn) { EXT = conn; ACCOUNT = 0; FROM = conn.address; FROM_TYPE = btcTypeOf(conn.address); dexShell('new'); }
   function dexShell(tab) {
     modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Counterparty DEX</h3>
-      <div class="cp-addr">Native, trustless on-chain order book · from ${esc(FROM)}</div></div><button class="mini" id="dxX">${exitLabel()}</button></div>
+      <div class="cp-addr">Native, trustless on-chain order book · from ${esc(FROM)}</div></div><button class="m-close-x" id="dxX" title="Close" aria-label="Close">✕</button></div>
       <div class="cp-filters" style="margin:6px 0 12px"><button class="ccf ${tab === 'new' ? 'on' : ''}" data-dx="new">New order</button><button class="ccf ${tab === 'mine' ? 'on' : ''}" data-dx="mine">My open orders</button></div>
       <div id="dexBody"></div>`, true);
     $('#dxX').onclick = close;
@@ -732,7 +729,7 @@
       return `<label class="cpf"><span>${f.l}</span><input data-k="${f.k}" class="m-in" type="${f.t || 'text'}" ${f.t === 'number' ? 'step="any"' : ''} spellcheck="false"/></label>`;
     }).join('');
     modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Issuance suite</h3>
-      <div class="cp-addr">Counterparty asset issuance · from ${esc(FROM)}</div></div><button class="mini" id="isX">${exitLabel()}</button></div>
+      <div class="cp-addr">Counterparty asset issuance · from ${esc(FROM)}</div></div><button class="m-close-x" id="isX" title="Close" aria-label="Close">✕</button></div>
       <div class="cp-filters" style="margin:6px 0 10px;flex-wrap:wrap">${Object.entries(ISS).map(([k, v]) => `<button class="ccf ${k === ISS_MODE ? 'on' : ''}" data-im="${k}">${v.label}</button>`).join('')}</div>
       <div class="fine" style="margin-bottom:8px">${esc(m.hint)}</div>
       ${fields}
@@ -822,7 +819,7 @@
   function attachDetach(account, fromAddress, prefill, onBack) { EXT = null; BACK_FN = onBack || null; ACCOUNT = account; FROM = fromAddress; AD_PREFILL = prefill || null; adShell('attach'); }
   function adShell(tab) {
     modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Attach / Detach</h3>
-      <div class="cp-addr">Bind Counterparty assets to a specific UTXO, or release them back · ${esc(FROM)}</div></div><button class="mini" id="adX">${exitLabel()}</button></div>
+      <div class="cp-addr">Bind Counterparty assets to a specific UTXO, or release them back · ${esc(FROM)}</div></div><button class="m-close-x" id="adX" title="Close" aria-label="Close">✕</button></div>
       <div class="cp-filters" style="margin:6px 0 12px"><button class="ccf ${tab === 'attach' ? 'on' : ''}" data-ad="attach">Attach to UTXO</button><button class="ccf ${tab === 'detach' ? 'on' : ''}" data-ad="detach">Detach to address</button></div>
       <div id="adBody"></div>`, true);
     $('#adX').onclick = close;

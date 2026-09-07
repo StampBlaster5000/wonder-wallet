@@ -10,6 +10,7 @@
   const short = (a) => (a && a.length > 16 ? a.slice(0, 8) + '…' + a.slice(-6) : a);
 
   let ACCOUNT = 0, ETH = null, BTC = null, ASSET_CTX = null, LAST_VAULTS = [];
+  let SEL = new Set(), SEL_COL = null; // bulk-mint: selected tokenIds + the collection contract they all belong to
   let ONBACK = null; // optional caller-supplied "‹ Back" handler (set by open); e.g. the extension's Advanced Tools
 
   // Persist created-but-unminted vaults locally so the BTC deposit address is NEVER lost
@@ -25,6 +26,18 @@
     try { localStorage.setItem(pendKey(eth), JSON.stringify(loadPending(eth).filter((x) => String(x.tokenId) !== String(tokenId)))); } catch (_) {}
   }
   const btcDeposit = (v) => (v.addresses || []).find((a) => /^btc$/i.test(a.coin)) || (v.addresses || []).find((a) => a.address) || null;
+  // Resolve a vault's curated collection (contract address + name + chain) for bulk mint.
+  // Bulk mint batches vaults that share ONE collection contract, so every selectable vault
+  // must resolve to one. Prefers the API's targetContract; the local creation record fills gaps.
+  function colOf(v) {
+    const tc = v && v.targetContract;
+    if (tc && typeof tc === 'object') {
+      const chain = Object.keys(tc).find((k) => /^\d+$/.test(k)) || '1';
+      const addr = tc[chain];
+      if (addr && /^0x[0-9a-fA-F]{40}$/.test(String(addr))) return { addr: String(addr), name: tc.name || (v.name && v.name !== 'Loading...' ? v.name : 'Collection'), chainId: Number(chain) };
+    }
+    return null;
+  }
 
   // ── WW-C06: authenticate the vault deposit address before any irreversible send ──
   // The deposit address comes from the Emblem API and is prefilled into a real asset send. Wonder can't
@@ -51,10 +64,7 @@
     if (!m) { m = document.createElement('div'); m.id = 'embmodal'; m.className = 'modal'; m.innerHTML = '<div class="modal-card cc-card" id="embCard"></div>'; document.body.appendChild(m); m.addEventListener('click', (e) => { if (e.target.id === 'embmodal') close(); }); }
     $('#embCard').innerHTML = html; m.hidden = false; return $('#embCard');
   }
-  // Hub-aware exit: Emblem can be opened from the dApp dashboard OR the portfolio; only
-  // return to the hub when we came from it.
-  const fromHub = () => !!(window.DappDashboard && window.DappDashboard.fromHub && window.DappDashboard.fromHub());
-  const exitLabel = () => (fromHub() ? '‹ Dashboard' : 'Close');
+  // Closes via the top-right ✕; returns to the dApp dashboard when it was opened from there.
   function close() { const m = $('#embmodal'); if (m) m.hidden = true; if (window.DappDashboard && window.DappDashboard.returnToHub) window.DappDashboard.returnToHub(); }
   async function copy(t, b) { try { await navigator.clipboard.writeText(t); if (b) { const o = b.textContent; b.textContent = 'copied ✓'; setTimeout(() => (b.textContent = o), 1200); } } catch (_) {} }
 
@@ -63,12 +73,10 @@
     ONBACK = (opts && opts.onBack) || null;
     if (startTab !== 'wrap') ASSET_CTX = null; // generic open clears asset scope; vaultAsset keeps it
     const onWrap = startTab === 'wrap';
-    // When a caller supplies onBack (e.g. the extension's Advanced Tools) show a ‹ Back + ✕ pair;
-    // otherwise keep the single mini exit ('‹ Dashboard' from the dApp hub, else 'Close').
+    // A caller supplying onBack (e.g. the extension's Advanced Tools) also gets a ‹ Back arrow;
+    // every case closes via the same top-right ✕.
     const backBtn = ONBACK ? `<button class="p-ibtn" id="embBack" title="Back">←</button>` : '';
-    const headR = ONBACK
-      ? `<button class="m-close-x" id="embx" title="Close" aria-label="Close">✕</button>`
-      : `<button class="mini" id="embx">${exitLabel()}</button>`;
+    const headR = `<button class="m-close-x" id="embx" title="Close" aria-label="Close">✕</button>`;
     modal(`<div class="cc-head">${backBtn}<div style="flex:1;min-width:0"><h3 class="m-title" style="margin:0">Emblem Vault bridge</h3>
       <div class="cp-addr">Vaults owned by ${esc(ethAddress)}</div></div>${headR}</div>
       <div class="cp-filters" style="margin:6px 0 12px"><button class="ccf ${onWrap ? '' : 'on'}" id="tabVaults">My Vaults</button><button class="ccf ${onWrap ? 'on' : ''}" id="tabWrap">Vault an asset</button></div>
@@ -88,9 +96,14 @@
     // Merge any locally-saved pending vaults the API hasn't surfaced yet (creation can lag),
     // so a freshly-created vault's deposit address is visible immediately.
     const seen = new Set(vaults.map((v) => String(v.tokenId)));
-    loadPending(ETH).forEach((p) => {
+    const pend = loadPending(ETH);
+    const pendById = {}; pend.forEach((p) => { pendById[String(p.tokenId)] = p; });
+    const synthTC = (p) => (p && p.contract ? { [String(p.chainId || 1)]: p.contract, name: p.contractName || p.name } : null);
+    // Enrich API vaults that lack a collection contract from this device's creation record (enables bulk-select).
+    vaults.forEach((v) => { if (!colOf(v)) { const tc = synthTC(pendById[String(v.tokenId)]); if (tc) v.targetContract = tc; } });
+    pend.forEach((p) => {
       if (seen.has(String(p.tokenId))) return;
-      vaults.push({ tokenId: p.tokenId, name: p.name, addresses: p.address ? [{ coin: p.coin || 'BTC', address: p.address }] : [], status: 'unminted', _local: true, _asset: p.asset });
+      vaults.push({ tokenId: p.tokenId, name: p.name, addresses: p.address ? [{ coin: p.coin || 'BTC', address: p.address }] : [], status: 'unminted', _local: true, _asset: p.asset, targetContract: synthTC(p) });
     });
     LAST_VAULTS = vaults;
     if (!vaults.length) { body.innerHTML = '<div class="fine">No Emblem vaults found for this address. Use “Vault an asset” to wrap a Bitcoin / Counterparty asset into a vault.</div>'; return; }
@@ -98,8 +111,10 @@
       const unminted = !v.status || v.status === 'unminted' || v._local;
       const dep = btcDeposit(v);
       const nm = v.name && v.name !== 'Loading...' ? v.name : 'Vault';
+      const bulkable = unminted && !!colOf(v); // only vaults with a known collection contract can be batched
+      const cbox = bulkable ? `<input type="checkbox" class="emb-sel" data-sel="${esc(v.tokenId)}" title="Select for bulk mint" style="margin:0 8px 0 0;transform:scale(1.15);accent-color:var(--gold2,#d4af37);cursor:pointer">` : '';
       return `<div class="vault-card">
-        <div class="vault-h"><span class="acct-lab">${esc(nm)}</span><span class="acct-hint">#${esc(v.tokenId)} · ${esc(v.status || 'unminted')}</span></div>
+        <div class="vault-h" style="display:flex;align-items:center">${cbox}<span class="acct-lab">${esc(nm)}</span><span class="acct-hint" style="margin-left:auto">#${esc(v.tokenId)} · ${esc(v.status || 'unminted')}</span></div>
         ${dep ? `<div class="vault-dep"><span class="k">${esc(dep.coin)} deposit address — send your asset here</span>
           <div class="dep-row"><code class="dep-addr">${esc(dep.address)}</code><button class="mini" data-copy="${esc(dep.address)}">Copy</button></div></div>`
           : (unminted ? '<div class="fine">Deposit address loading… reopen My Vaults in a moment.</div>' : '')}
@@ -108,11 +123,72 @@
             ? `${dep ? `<button class="mini gold" data-send="${esc(v.tokenId)}">Send asset to vault</button>` : ''}<button class="mini" data-mint="${esc(v.tokenId)}">I've deposited · Mint NFT</button>`
             : (v.claimedBy ? '<span class="fine">claimed</span>' : `<button class="mini" data-redeem="${esc(v.tokenId)}">Redeem</button>`)}
         </div></div>`;
-    }).join('');
+    }).join('') + '<div id="embBulkBar"></div>';
     body.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = (e) => copy(b.dataset.copy, e.target)));
     body.querySelectorAll('[data-redeem]').forEach((b) => (b.onclick = () => redeem(b.dataset.redeem)));
     body.querySelectorAll('[data-mint]').forEach((b) => (b.onclick = () => resumeMint(b.dataset.mint)));
     body.querySelectorAll('[data-send]').forEach((b) => (b.onclick = () => sendToVault(b.dataset.send)));
+    // Prune selection to what's still shown & bulk-eligible, then wire checkboxes + the bar.
+    const selectable = new Set([...body.querySelectorAll('[data-sel]')].map((c) => c.dataset.sel));
+    [...SEL].forEach((id) => { if (!selectable.has(String(id))) SEL.delete(id); });
+    if (!SEL.size) SEL_COL = null;
+    body.querySelectorAll('[data-sel]').forEach((cb) => { cb.checked = SEL.has(cb.dataset.sel); cb.onchange = () => toggleSel(cb.dataset.sel); });
+    renderBulkBar();
+  }
+  // ── Bulk mint: selection, action bar, confirm, execute ──
+  const selCol = () => LAST_VAULTS.map(colOf).find((c) => c && SEL_COL && c.addr.toLowerCase() === SEL_COL.toLowerCase()) || null;
+  function toggleSel(tokenId) {
+    const v = LAST_VAULTS.find((x) => String(x.tokenId) === String(tokenId));
+    const col = v && colOf(v); if (!col) return;
+    if (SEL.has(tokenId)) { SEL.delete(tokenId); if (!SEL.size) SEL_COL = null; }
+    else {
+      if (SEL_COL && col.addr.toLowerCase() !== SEL_COL.toLowerCase()) SEL.clear(); // switching collections resets the batch
+      SEL_COL = col.addr; SEL.add(tokenId);
+    }
+    document.querySelectorAll('#embBody [data-sel]').forEach((cb) => { cb.checked = SEL.has(cb.dataset.sel); });
+    renderBulkBar();
+  }
+  function renderBulkBar() {
+    const bar = $('#embBulkBar'); if (!bar) return;
+    if (SEL.size < 2) { bar.innerHTML = SEL.size === 1 ? '<div class="fine" style="text-align:center;padding:8px 4px">Select 2+ vaults from the same collection to mint them together in one transaction.</div>' : ''; return; }
+    const col = selCol();
+    bar.innerHTML = `<div style="position:sticky;bottom:0;display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:12px;padding:10px 12px;background:var(--card,#161616);border:1px solid var(--gold2,#d4af37);border-radius:12px">
+      <div style="min-width:0"><b>${SEL.size} vaults selected</b><div class="fine">${esc((col && col.name) || 'one collection')} · one signature, one transaction</div></div>
+      <button class="primary" id="bbGo" style="white-space:nowrap">Bulk mint ${SEL.size} →</button></div>`;
+    $('#bbGo').onclick = bulkConfirm;
+  }
+  function bulkConfirm() {
+    if (SEL.size < 2) return;
+    const ids = [...SEL], col = selCol();
+    const list = ids.map((id) => { const v = LAST_VAULTS.find((x) => String(x.tokenId) === String(id)) || {}; const nm = v.name && v.name !== 'Loading...' ? ' · ' + esc(v.name) : ''; return `#${esc(id)}${nm}`; }).join('<br>');
+    modal(`<h3 class="m-title">Bulk mint ${ids.length} vaults</h3>
+      <p class="fine">Collection: <b>${esc((col && col.name) || '—')}</b></p>
+      <div class="cp-src" style="max-height:150px;overflow:auto;font-size:12px;line-height:1.7">${list}</div>
+      <div class="warn" style="margin-top:10px">You'll sign <b>one</b> message authorizing all ${ids.length} vaults, then send <b>one</b> Ethereum transaction paying the <b>combined</b> mint price + gas. Each vault must already be <b>funded</b> (asset deposited &amp; confirmed) — an unfunded vault makes the whole batch revert (you'd lose only gas). Mint not-yet-funded vaults individually instead.</div>
+      <div id="bulkStatus" class="statusline" hidden></div>
+      <div class="wbtns"><button class="ghost" id="bcBack">Back</button><button class="primary" id="bcGo">Sign &amp; continue</button></div>`);
+    $('#bcBack').onclick = () => open(ACCOUNT, ETH, BTC, undefined, ONBACK ? { onBack: ONBACK } : undefined);
+    $('#bcGo').onclick = () => bulkMint(ids, col);
+  }
+  async function bulkMint(ids, col) {
+    const s = $('#bulkStatus'); s.hidden = false; s.className = 'statusline load'; s.textContent = 'Signing & fetching bulk mint authorization…';
+    try {
+      if (!col || !col.addr) throw new Error('Could not resolve the collection contract for these vaults.');
+      // MUST match the signer's message exactly: default (lexicographic) sort, order-independent.
+      const message = `Curated Minting: ${ids.map(String).sort().join(',')}`;
+      const signature = C.ethPersonalSign(message, ACCOUNT);
+      const built = await fetch('api/emblem/mint-bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tokenIds: ids, contractAddress: col.addr, contractName: col.name, chainId: col.chainId || 1, message, signature, toAddress: ETH }) }).then((r) => r.json());
+      if (built.error) throw new Error(built.detail || built.error);
+      await evmConfirm({ to: built.to, valueWei: built.valueWei, data: built.data, label: `Bulk mint ${built.count} vaults`, human: `${built.count} × ${col.name}`, statusEl: s, expectTo: EMBLEM_MINT, gasCap: Math.min(12000000, 400000 + 250000 * built.count),
+        priceLabel: `Mint price · ${built.count} vaults`, feeNote: `The mint price is the <b>combined</b> Emblem fee for all ${built.count} vaults. You pay Ethereum gas <b>once</b> for the whole batch — that's the saving vs. minting one at a time.`,
+        onDone: () => { (built.tokenIds || ids).forEach((t) => removePending(ETH, t)); SEL.clear(); SEL_COL = null; myVaults(); } });
+    } catch (e) {
+      s.className = 'statusline err';
+      const raw = e.message || 'bulk mint error';
+      // The signer rejects the whole batch if any vault isn't ready — point the user at the usual cause.
+      const hint = /upstream|500|reject|sign|fail/i.test(raw) ? ' — make sure every selected vault is funded (asset deposited & confirmed) and not already minted, then retry. You can also mint them one at a time.' : '';
+      s.textContent = 'Failed: ' + raw + hint;
+    }
   }
   // Resume an unminted vault: show the deposit reminder + mint button (after depositing/funding ETH).
   function resumeMint(tokenId) {
@@ -189,7 +265,7 @@
       // Persist immediately — the deposit address must survive a window close / lack of ETH.
       const dep = btcDeposit(v) || (v.addresses || [])[0];
       if (!dep || !validDepositAddr(dep.address)) throw new Error('Emblem returned an invalid or missing Bitcoin deposit address — not saving this vault. Please try again.');
-      savePending(ETH, { tokenId: v.tokenId, coin: dep.coin || 'BTC', address: dep.address, name: col.name, createdAt: Date.now(), asset: ASSET_CTX ? ASSET_CTX.asset : null });
+      savePending(ETH, { tokenId: v.tokenId, coin: dep.coin || 'BTC', address: dep.address, name: col.name, createdAt: Date.now(), asset: ASSET_CTX ? ASSET_CTX.asset : null, contract: col.contracts[chainId], contractName: col.name, chainId: Number(chainId) });
       depositStep(col, v);
     } catch (e) { s.className = 'statusline err'; s.textContent = e.message === 'This operation was aborted' || /create_failed/.test(e.message) ? 'Emblem’s create endpoint is slow/unavailable right now — try again shortly.' : 'Failed: ' + e.message; }
   }
@@ -220,7 +296,7 @@
       const signature = C.ethPersonalSign(`Curated Minting: ${tokenId}`, ACCOUNT);
       const built = await fetch('api/emblem/mint', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tokenId, signature, chainId: 1 }) }).then((r) => r.json());
       if (built.error) throw new Error(built.detail || built.error);
-      await evmConfirm({ to: built.to, valueWei: built.valueWei, data: built.data, label: 'Mint vault', human: `Vault #${tokenId}`, statusEl: s, expectTo: EMBLEM_MINT, onDone: () => removePending(ETH, tokenId) });
+      await evmConfirm({ to: built.to, valueWei: built.valueWei, data: built.data, label: 'Mint vault', human: `Vault #${tokenId}`, statusEl: s, expectTo: EMBLEM_MINT, priceLabel: 'Mint price', feeNote: "The mint price is Emblem's protocol fee to mint this vault as an NFT on Ethereum. The network fee (gas) goes to Ethereum validators — not Emblem.", onDone: () => removePending(ETH, tokenId) });
     } catch (e) { s.className = 'statusline err'; s.textContent = 'Failed: ' + (e.message || 'mint error'); }
   }
 
@@ -238,16 +314,26 @@
         const signature = C.ethPersonalSign(`Unvault: ${tokenId}`, ACCOUNT);
         const built = await fetch('api/emblem/unvault', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tokenId, signature, chainId: 1 }) }).then((r) => r.json());
         if (built.error) throw new Error(built.detail || built.error);
-        await evmConfirm({ to: built.to, valueWei: built.valueWei, data: built.data, label: 'Unvault', human: `Vault #${tokenId}`, statusEl: s, expectTo: EMBLEM_UNVAULT });
+        await evmConfirm({ to: built.to, valueWei: built.valueWei, data: built.data, label: 'Unvault', human: `Vault #${tokenId}`, statusEl: s, expectTo: EMBLEM_UNVAULT, priceLabel: 'Unvault price', feeNote: "The unvault price is Emblem's protocol fee to crack open the vault and release the underlying asset's keys. The network fee (gas) goes to Ethereum validators — not Emblem." });
       } catch (e) { s.className = 'statusline err'; s.textContent = 'Failed: ' + (e.message || 'unvault error'); }
     };
   }
+
+  // ETH→USD (cached ~60s) so every fee shows a dollar value beside the ETH amount.
+  let ETH_USD = null, ETH_USD_AT = 0;
+  async function ethUsd() {
+    if (ETH_USD != null && Date.now() - ETH_USD_AT < 60000) return ETH_USD;
+    try { const p = await fetch('api/prices').then((r) => r.json()); if (p && p.ethereum) { ETH_USD = Number(p.ethereum); ETH_USD_AT = Date.now(); } } catch (_) {}
+    return ETH_USD;
+  }
+  const fmtUsd = (n) => (n == null || !isFinite(n)) ? null : '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const ethCell = (eth, px) => { const u = px != null ? fmtUsd(eth * px) : null; return `${eth.toLocaleString('en-US', { maximumFractionDigits: 8 })} ETH${u ? ` <span style="opacity:.65;font-weight:600">≈ ${u}</span>` : ''}`; };
 
   // shared EVM confirm+broadcast (prepare → sign → broadcast)
   // Official Emblem contracts (pinned — impersonation scams exist; §11). Verified before signing.
   const EMBLEM_MINT = '0x23859b51117dbFBcdEf5b757028B18d7759a4460';
   const EMBLEM_UNVAULT = '0x214C964bBd3640971E111d3a994CbB89b296a9ad';
-  async function evmConfirm({ to, valueWei, data, label, human, statusEl, onDone, expectTo }) {
+  async function evmConfirm({ to, valueWei, data, label, human, statusEl, onDone, expectTo, gasCap, priceLabel, feeNote }) {
     // SECURITY: the tx is composed server-side — verify it targets the pinned Emblem contract
     // (not an attacker address) and has sane gas before we sign anything.
     if (expectTo && String(to).toLowerCase() !== expectTo.toLowerCase()) throw new Error('Aborted — transaction target is not the official Emblem contract. The compose response may have been tampered with.');
@@ -255,15 +341,20 @@
     const prep = await fetch('api/eth/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: ETH, to, valueWei, data, network: (window.WWNet ? window.WWNet.evm() : 'ethereum') }) }).then((r) => r.json());
     if (prep.error) throw new Error(prep.detail || prep.error);
     const gasLim = parseInt(prep.gasLimit, 16), maxFee = BigInt(prep.maxFeePerGas);
-    if (!(gasLim > 0) || gasLim > 2000000 || maxFee > 3000000000000n) throw new Error('Aborted — abnormal gas parameters returned by the server.');
+    if (!(gasLim > 0) || gasLim > (gasCap || 2000000) || maxFee > 3000000000000n) throw new Error('Aborted — abnormal gas parameters returned by the server.');
     const maxGasEth = Number(BigInt(gasLim) * maxFee) / 1e18;
     const signed = C.sendEvm({ account: ACCOUNT, to, valueWei, data, nonce: prep.nonce, chainId: prep.chainId, maxFeePerGas: prep.maxFeePerGas, maxPriorityFeePerGas: prep.maxPriorityFeePerGas, gasLimit: prep.gasLimit });
     const valEth = Number(BigInt(valueWei)) / 1e18;
+    const px = await ethUsd();            // ETH USD (null if unavailable → ETH shown alone)
+    const totEth = valEth + maxGasEth;    // worst-case total the user could pay
+    const priceCell = valEth === 0 ? '<b style="color:var(--gold2,#d4af37)">Free</b>' : `<b>${ethCell(valEth, px)}</b>`;
     statusEl.className = 'statusline';
     statusEl.innerHTML = `<div class="prev-flow"><div class="pf"><span>${esc(label)}</span><b>${esc(human)}</b></div>
-      <div class="pf"><span>Pays</span><b>${valEth.toLocaleString('en-US', { maximumFractionDigits: 8 })} ETH</b></div>
-      <div class="pf"><span>Max gas</span><b>${maxGasEth.toLocaleString('en-US', { maximumFractionDigits: 8 })} ETH</b></div>
+      <div class="pf"><span>${esc(priceLabel || 'Mint price')}</span>${priceCell}</div>
+      <div class="pf"><span>Network fee (max gas)</span><b>${ethCell(maxGasEth, px)}</b></div>
+      <div class="pf" style="border-top:1px solid rgba(255,255,255,.12);margin-top:2px;padding-top:6px"><span><b>Total (max)</b></span><b>${ethCell(totEth, px)}</b></div>
       <div class="pf"><span>To</span><b class="mono" style="font-size:11px">${esc(to)}</b></div></div>
+      ${feeNote ? `<div class="fine" style="margin-top:6px">${feeNote}</div>` : ''}
       <button class="primary" id="embBroadcast">Broadcast</button>`;
     $('#embBroadcast').onclick = async () => {
       statusEl.className = 'statusline load'; statusEl.textContent = 'Broadcasting…';

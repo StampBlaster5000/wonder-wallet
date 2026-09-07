@@ -121,13 +121,13 @@
     }).join('');
     var html = '<h3 class="m-title" style="margin:0 0 6px">🚰 Testnet faucets</h3>' +
       '<p class="fine" style="margin:0 0 14px;color:#9a94a6">Get free test coins, then send them to your <b>testnet</b> address in this wallet. Test coins have no real value.</p>' +
-      rows + '<button class="modal-x" id="wwFaucetX" style="margin-top:6px">Close</button>';
+      rows + '<button class="m-close-x" id="wwFaucetX" title="Close" aria-label="Close">✕</button>';
     // Reuse the Terminal modal if present; otherwise inject a lightweight one.
     var mc = document.getElementById('modalCard'), modal = document.getElementById('modal');
     if (mc && modal) { mc.innerHTML = html; modal.hidden = false; var xb = document.getElementById('wwFaucetX'); if (xb) xb.onclick = function () { modal.hidden = true; }; return; }
     var ov = document.getElementById('wwFaucetOv');
     if (!ov) { ov = document.createElement('div'); ov.id = 'wwFaucetOv'; ov.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(6,6,10,.72);display:flex;align-items:center;justify-content:center;padding:20px'; document.body.appendChild(ov); ov.addEventListener('click', function (ev) { if (ev.target === ov) ov.remove(); }); }
-    ov.innerHTML = '<div style="max-width:440px;width:100%;background:#12121a;border:1px solid rgba(224,180,83,.3);border-radius:16px;padding:22px;font-family:Inter,system-ui,sans-serif">' + html + '</div>';
+    ov.innerHTML = '<div style="position:relative;max-width:440px;width:100%;background:#12121a;border:1px solid rgba(224,180,83,.3);border-radius:16px;padding:22px;font-family:Inter,system-ui,sans-serif">' + html + '</div>';
     var xb2 = document.getElementById('wwFaucetX'); if (xb2) xb2.onclick = function () { ov.remove(); };
   }
 

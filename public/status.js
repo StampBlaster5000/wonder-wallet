@@ -52,7 +52,7 @@
         <div class="dl-step"><span class="dl-n">4</span><span>Pin it, open the popup, and create or restore a wallet.</span></div>
       </div>
       <p class="fine dl-warn">⚠ Beta software — please use a <b>test wallet</b> until you've kicked the tires. To update later, re-download and hit <b>↻ reload</b> on the extension.</p>
-      <button class="modal-x" id="dlx">Close</button>`;
+      <button class="m-close-x" id="dlx" title="Close" aria-label="Close">✕</button>`;
     const mc = $('#modalCard'); if (!mc) return;
     mc.innerHTML = html; $('#modal').hidden = false;
     const x = $('#dlx'); if (x) x.onclick = () => { $('#modal').hidden = true; };

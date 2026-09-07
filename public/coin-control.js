@@ -30,7 +30,7 @@
       STATE.data = applyMeta(await fetch(`api/btc/${address}/coincontrol`).then((r) => r.json()));
       renderCC();
     } catch (e) {
-      $('#ccCard').innerHTML = `<h3 class="m-title">Coin Control</h3><div class="statusline err">Failed: ${esc(e.message)}</div><button class="modal-x" id="ccx">Close</button>`;
+      $('#ccCard').innerHTML = `<h3 class="m-title">Coin Control</h3><div class="statusline err">Failed: ${esc(e.message)}</div><button class="m-close-x" id="ccx" title="Close" aria-label="Close">✕</button>`;
       $('#ccx').onclick = close;
     }
   }
@@ -75,7 +75,7 @@
     $('#ccCard').innerHTML = `
       <div class="cc-head">
         <div><h3 class="m-title" style="margin:0">Coin Control</h3><div class="cc-addr">${esc(d.address)}</div></div>
-        <button class="mini" id="ccClose">Close</button>
+        <button class="m-close-x" id="ccClose" title="Close" aria-label="Close">✕</button>
       </div>
       <div class="cc-summary">
         <div class="segbar">${seg('spendable', s.spendable)}${seg('protected', s.protected)}${seg('dust', s.dust)}${seg('unknown', s.unknown)}${seg('frozen', s.frozen)}</div>

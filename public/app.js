@@ -238,7 +238,7 @@ function recomputeTotal() {
 }
 
 // ── Modals ──
-function openModal(html) { $('#modalCard').innerHTML = html + '<button class="modal-x" id="mx">Close</button>'; $('#modal').hidden = false; $('#mx').onclick = closeModal; }
+function openModal(html) { $('#modalCard').innerHTML = html + '<button class="m-close-x" id="mx" title="Close" aria-label="Close">✕</button>'; $('#modal').hidden = false; $('#mx').onclick = closeModal; }
 function closeModal() { $('#modal').hidden = true; $('#modalCard').innerHTML = ''; }
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 

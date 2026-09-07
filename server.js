@@ -1041,6 +1041,10 @@ app.post('/api/emblem/unvault', limitMoney, wrap(async (req, res) => {
   try { res.json(await emblem.buildUnvault(req.body.tokenId, req.body.signature, req.body.chainId || 1)); }
   catch (e) { res.status(400).json({ error: 'unvault_failed', detail: safeErr(e.message) }); }
 }));
+app.post('/api/emblem/mint-bulk', limitMoney, wrap(async (req, res) => {
+  try { res.json(await emblem.buildBulkMint(req.body || {})); }
+  catch (e) { res.status(400).json({ error: 'bulk_mint_failed', detail: safeErr(e.message) }); }
+}));
 
 // Clean URL for the Wonder Terminal (the wallet lives on its own page). Served WITHOUT a trailing
 // slash so the page's relative asset URLs (styles.css, wallet-core.js …) resolve against the app root.

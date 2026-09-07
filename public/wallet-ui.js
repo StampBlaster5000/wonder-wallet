@@ -59,6 +59,14 @@
     if (!m) { m = el('div', 'modal'); m.id = 'wmodal'; m.innerHTML = '<div class="modal-card" id="wmodalCard"></div>'; document.body.appendChild(m); m.addEventListener('click', (e) => { if (e.target.id === 'wmodal') closeModal(); }); }
     const card = $('#wmodalCard');
     card.innerHTML = html;
+    // Uniform close: the corner ✕ (below) closes every modal, so hide any redundant bottom "Close"
+    // button and collapse a row that becomes empty. Buttons are hidden (not removed) so any handler
+    // the caller wires by id still resolves.
+    card.querySelectorAll('.wbtns').forEach((row) => {
+      const btns = [...row.querySelectorAll('button')];
+      btns.forEach((b) => { if (b.textContent.trim() === 'Close') b.style.display = 'none'; });
+      if (btns.length && btns.every((b) => b.style.display === 'none')) row.style.display = 'none';
+    });
     // Persistent corner ✕ close on every modal (in addition to any Cancel/Back button).
     try {
       if (getComputedStyle(card).position === 'static') card.style.position = 'relative';

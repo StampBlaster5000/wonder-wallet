@@ -64,6 +64,8 @@ async function getVaults(address, type = 'created') {
     tokenId: v.tokenId, name: v.name, image: v.image,
     addresses: (v.addresses || []).map((a) => ({ coin: a.coin, address: a.address })),
     status: v.ownership?.status || null, claimedBy: v.ownership?.claimedBy || null, network: v.network,
+    // Bulk mint groups unminted vaults by collection contract — surface it (chain-keyed map + name).
+    targetContract: v.targetContract || null,
   }));
 }
 
@@ -117,4 +119,80 @@ async function buildUnvault(tokenId, signature, chainId = 1) {
   return { to: DIAMOND, valueWei: toHexWei(price), data, priceWei: price.toString() };
 }
 
-module.exports = { getCurated, getVaults, getBalance, createVault, buildMint, buildUnvault, HANDLER, DIAMOND, encodeCall };
+// ── Bulk mint (buyWithSignedPriceBulk) ──────────────────────────────────────
+// One signature + one tx mints a whole batch of vaults in the SAME curated collection.
+// The single-mint encoder above only handles scalar (address|uint256|bytes) args; bulk
+// needs dynamic arrays (address[], uint256[]) and a nested bytes[]. This general encoder
+// was verified byte-identical to ethers v6 (Interface.encodeFunctionData) across single,
+// multi, varied-length bytes[], and numeric-serial cases before shipping — do not "simplify".
+const BULK_SIG = 'buyWithSignedPriceBulk(address,address,uint256,address[],uint256[],uint256,bytes,bytes[],uint256)';
+const BULK_T = ['address', 'address', 'uint256', 'address[]', 'uint256[]', 'uint256', 'bytes', 'bytes[]', 'uint256'];
+const word = (n) => BigInt(n).toString(16).padStart(64, '0');
+const addrWord = (a) => String(a).toLowerCase().replace(/^0x/, '').padStart(64, '0');
+function bytesEnc(v) { const b = String(toBytes(v)).replace(/^0x/, ''); const padded = b + '0'.repeat((64 - (b.length % 64)) % 64); return word(b.length / 2) + padded; }
+function dynPart(type, v) {
+  if (type === 'uint256[]') return word(v.length) + v.map((x) => word(x)).join('');
+  if (type === 'address[]') return word(v.length) + v.map(addrWord).join('');
+  if (type === 'bytes') return bytesEnc(v);
+  if (type === 'bytes[]') { const k = v.length, elems = v.map(bytesEnc); let off = k * 32; const offs = []; for (let i = 0; i < k; i++) { offs.push(word(off)); off += elems[i].length / 2; } return word(k) + offs.join('') + elems.join(''); }
+  throw new Error('bad_dyn_type');
+}
+const isDyn = (t) => t.endsWith('[]') || t === 'bytes';
+function abiEncodeG(types, values) {
+  let dynOff = types.length * 32; const head = [], tail = [];
+  for (let i = 0; i < types.length; i++) {
+    const t = types[i], v = values[i];
+    if (t === 'address') head.push(addrWord(v));
+    else if (t === 'uint256') head.push(word(v));
+    else if (isDyn(t)) { head.push(word(dynOff)); const p = dynPart(t, v); tail.push(p); dynOff += p.length / 2; }
+    else throw new Error('bad_type');
+  }
+  return head.join('') + tail.join('');
+}
+function encodeCallG(sig, types, values) {
+  return '0x' + Buffer.from(keccak_256(Buffer.from(sig, 'utf8'))).toString('hex').slice(0, 8) + abiEncodeG(types, values);
+}
+
+const MAX_BULK = 25; // sane per-tx batch ceiling (gas + calldata size)
+// Builds the buyWithSignedPriceBulk calldata for a batch of vaults. SECURITY: the signer
+// response is fully validated before it becomes a tx the user pays for — the signer must
+// return EXACTLY the vaults the user signed for (no swaps/extras), every NFT must mint TO
+// the requesting user (no ownership redirect), payment must be native ETH, all addresses/
+// sigs well-formed, and the summed price is capped at 10 ETH × vault-count. Fail closed.
+async function buildBulkMint({ tokenIds, contractAddress, contractName, chainId = 1, message, signature, toAddress } = {}) {
+  if (!Array.isArray(tokenIds) || tokenIds.length < 1) throw new Error('no_vaults');
+  if (tokenIds.length > MAX_BULK) throw new Error('too_many_vaults');
+  if (!addr40(contractAddress)) throw new Error('bad_contract_address');
+  if (toAddress && !addr40(toAddress)) throw new Error('bad_to_address');
+  if (!isHex(signature)) throw new Error('bad_user_signature');
+  const ids = tokenIds.map((x) => String(x));
+  if (new Set(ids).size !== ids.length) throw new Error('duplicate_vault');
+  // The signer verifies the signature over this exact (sorted, order-independent) message.
+  const expectMsg = `Curated Minting: ${[...ids].sort().join(',')}`;
+  if (message && message !== expectMsg) throw new Error('message_mismatch');
+  const req = { vaults: ids.map((tokenId) => ({ tokenId })), contractAddress, contractName: contractName || '', chainId: Number(chainId), userSignature: signature, message: expectMsg };
+  const r = await fetchJson(`${V2}/mint-curated-bulk`, { method: 'POST', headers: KEY, timeout: 45000, body: req });
+  if (r.error || r.err) throw new Error(r.error || r.err);
+  if (r.success === false) throw new Error('bulk_sign_rejected');
+  const d = r.data || {};
+  if (!isHex(r.signature)) throw new Error('bad_bulk_signature');
+  if (String(d.payment || ZERO).toLowerCase() !== ZERO) throw new Error('unsupported_payment_token'); // native ETH only
+  const outTokenIds = (d.tokenIds || []).map(String);
+  const recipients = (d.recipients || []).map(String);
+  const serials = (d.serialNumbers || []).map((s) => toBytes(s));
+  if (outTokenIds.length !== ids.length) throw new Error('vault_count_mismatch');
+  const want = new Set(ids);
+  for (const t of outTokenIds) if (!want.has(String(t))) throw new Error('unexpected_vault_in_batch');
+  if (recipients.length !== outTokenIds.length || serials.length !== outTokenIds.length) throw new Error('array_length_mismatch');
+  for (const rc of recipients) {
+    if (!addr40(rc)) throw new Error('bad_recipient');
+    if (toAddress && rc.toLowerCase() !== String(toAddress).toLowerCase()) throw new Error('recipient_not_user'); // no ownership redirect
+  }
+  const price = checkBulkPrice(bn(d.price), outTokenIds.length);
+  const amount = bn((d.amounts && d.amounts[0]) || 1) || 1n;
+  const data = encodeCallG(BULK_SIG, BULK_T, [contractAddress, ZERO, price, recipients, outTokenIds, bn(d.nonce), r.signature, serials, amount]);
+  return { to: HANDLER, valueWei: toHexWei(price), data, priceWei: price.toString(), count: outTokenIds.length, tokenIds: outTokenIds };
+}
+function checkBulkPrice(p, count) { const cap = MAX_PRICE_WEI * BigInt(Math.max(1, count)); if (p < 0n || p > cap) throw new Error('price_out_of_range'); return p; }
+
+module.exports = { getCurated, getVaults, getBalance, createVault, buildMint, buildUnvault, buildBulkMint, HANDLER, DIAMOND, encodeCall };

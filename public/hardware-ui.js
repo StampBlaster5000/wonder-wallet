@@ -75,7 +75,7 @@
     const a = ACCTS;
     const row = (label, addr, path) => `<div class="acct"><div class="acct-l"><span class="acct-lab">${label}</span><span class="acct-hint">${esc(path)}</span></div>
       <div class="acct-r"><span class="acct-addr" title="${esc(addr)}">${esc(addr)}</span><button class="mini" data-copy="${esc(addr)}">copy</button></div></div>`;
-    modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Ledger connected</h3><div class="cp-addr">account ${a.account} · keys stay on device</div></div><button class="mini" id="hwClose">Close</button></div>
+    modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Ledger connected</h3><div class="cp-addr">account ${a.account} · keys stay on device</div></div><button class="m-close-x" id="hwClose" title="Close" aria-label="Close">✕</button></div>
       <div class="acct-list">
         <div class="acct-grp">Bitcoin</div>
         ${row('Native SegWit', a.bitcoin.nativeSegwit.address, a.bitcoin.nativeSegwit.path)}

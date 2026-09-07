@@ -32,7 +32,7 @@
     try {
       DATA = await fetch(`api/eth/${ethAddress}?network=${NETWORK}`).then((r) => r.json());
       render();
-    } catch (e) { modal(`<h3 class="m-title">Ethereum / EVM</h3><div class="statusline err">${esc(e.message)}</div><button class="modal-x" id="evx">Close</button>`); $('#evx').onclick = close; }
+    } catch (e) { modal(`<h3 class="m-title">Ethereum / EVM</h3><div class="statusline err">${esc(e.message)}</div><button class="m-close-x" id="evx" title="Close" aria-label="Close">✕</button>`); $('#evx').onclick = close; }
   }
 
   function render() {
@@ -44,7 +44,8 @@
       <div class="cp-src">${esc(d.address)}</div>
       <div class="wc-bal"><span class="big">${fmt(d.eth, 6)} ETH</span><span class="sub">${esc(d.networkName)} · chain ${d.chainId}</span></div>
       <div class="acct-list" style="margin-top:10px"><div class="acct-grp">Tokens</div>${tokenRows}</div>
-      <div class="wbtns"><button class="primary" id="evSend">Send</button><button class="ghost" id="evRevoke">Revoke approval</button><button class="ghost" id="evx">Close</button></div>`);
+      <div class="wbtns"><button class="primary" id="evSend">Send</button><button class="ghost" id="evRevoke">Revoke approval</button></div>
+      <button class="m-close-x" id="evx" title="Close" aria-label="Close">✕</button>`);
     $('#evCard').querySelectorAll('.ccf').forEach((b) => (b.onclick = () => open(ACCOUNT, ADDR, b.dataset.n)));
     $('#evSend').onclick = sendForm;
     $('#evRevoke').onclick = revokeForm;

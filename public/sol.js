@@ -27,7 +27,7 @@
       render();
       // lazy NFT gallery
       fetch(`api/sol/${solAddress}/nfts`).then((r) => r.json()).then(renderNfts).catch(() => {});
-    } catch (e) { modal(`<h3 class="m-title">Solana</h3><div class="statusline err">${esc(e.message)}</div><button class="modal-x" id="solx">Close</button>`); $('#solx').onclick = close; }
+    } catch (e) { modal(`<h3 class="m-title">Solana</h3><div class="statusline err">${esc(e.message)}</div><button class="m-close-x" id="solx" title="Close" aria-label="Close">✕</button>`); $('#solx').onclick = close; }
   }
 
   function render() {
@@ -38,7 +38,8 @@
       <div class="wc-bal"><span class="big">${fmt(d.sol, 5)} SOL</span><span class="sub">${d.nftCount != null ? d.nftCount + ' NFTs' : ''}</span></div>
       <div class="acct-list" style="margin-top:10px"><div class="acct-grp">SPL tokens</div>${tokenRows}</div>
       <div id="solNfts"></div>
-      <div class="wbtns"><button class="primary" id="solSend">Send</button><button class="ghost" id="solx">Close</button></div>`);
+      <div class="wbtns"><button class="primary" id="solSend">Send</button></div>
+      <button class="m-close-x" id="solx" title="Close" aria-label="Close">✕</button>`);
     $('#solSend').onclick = sendForm;
     $('#solx').onclick = close;
   }

@@ -66,9 +66,7 @@
     if (!m) { m = document.createElement('div'); m.id = 'mintmodal'; m.className = 'modal'; m.innerHTML = '<div class="modal-card" id="mintCard"></div>'; document.body.appendChild(m); m.addEventListener('click', (e) => { if (e.target.id === 'mintmodal') close(); }); }
     $('#mintCard').innerHTML = html; m.hidden = false; return $('#mintCard');
   }
-  // Hub-aware exit (mirrors cp-actions): return to the dApp dashboard when launched from it.
-  const fromHub = () => !!(window.DappDashboard && window.DappDashboard.fromHub && window.DappDashboard.fromHub());
-  const exitLabel = () => (fromHub() ? '‹ Dashboard' : 'Cancel');
+  // Every minting window closes via the top-right ✕; returns to the dApp dashboard when launched from it.
   function close() { const m = $('#mintmodal'); if (m) { m.hidden = true; $('#mintCard').innerHTML = ''; } if (window.DappDashboard && window.DappDashboard.returnToHub) window.DappDashboard.returnToHub(); }
   async function loadFee() { try { FEE = (await fetch('api/btc/fees').then((r) => r.json())).halfHourFee || 10; } catch (_) {} if (!BTC_USD) { try { BTC_USD = (await fetch('api/prices').then((r) => r.json())).bitcoin || 0; } catch (_) {} } }
 
@@ -100,15 +98,15 @@
         <label class="cpf"><span>To address or name.btc</span><input id="s_to" class="m-in" spellcheck="false" autocapitalize="off"/></label>
         <div id="s_nameres" class="name-resolve" hidden></div>`,
     };
-    modal(`<h3 class="m-title">${TRANSFER_ONLY ? 'Send SRC-20 token' : 'SRC-20 token'}</h3>
+    modal(`<button class="m-close-x" id="s_x" title="Close" aria-label="Close">✕</button><h3 class="m-title" style="padding-right:34px">${TRANSFER_ONLY ? 'Send SRC-20 token' : 'SRC-20 token'}</h3>
       <div class="cp-src">from ${esc(BTC)}</div>
       ${TRANSFER_ONLY ? '' : `<div class="cp-filters" style="margin:8px 0">${['deploy', 'mint', 'transfer'].map((o) => `<button class="ccf ${o === op ? 'on' : ''}" data-op="${o}">${o}</button>`).join('')}</div>`}
       ${fields[op]}
       <label class="cpf"><span>Fee (sat/vB) <span class="fine">custom · sub-sat ok (e.g. 0.8)</span></span><input id="s_fee" class="m-in" type="number" min="0.1" step="0.1" value="${FEE}"/></label>
       <div id="s_status" class="statusline" hidden></div>
-      <div class="wbtns"><button class="ghost" id="s_cancel">${exitLabel()}</button><button class="primary" id="s_review">Review</button></div>`);
+      <div class="wbtns"><button class="primary" id="s_review">Review</button></div>`);
     $('#mintCard').querySelectorAll('[data-op]').forEach((b) => (b.onclick = () => src20Form(b.dataset.op)));
-    $('#s_cancel').onclick = close;
+    $('#s_x').onclick = close;
     if (op === 'transfer') { loadHoldings(); wireNameResolve('s_to', 's_nameres'); if (window.WonderBook) WonderBook.attach(document.getElementById('s_to'), 'btc'); } else wireTickCheck(op);
     $('#s_review').onclick = async () => {
       const s = $('#s_status'); s.hidden = false; s.className = 'statusline load'; s.textContent = 'Composing via stampchain…';
@@ -203,7 +201,7 @@
   function stampArtConnected(conn) { EXT = conn; ACCOUNT = 0; BTC = conn.address; loadFee().then(stampForm); }
   let FILE = null;
   function stampForm() {
-    modal(`<h3 class="m-title">Mint Stamp art</h3>
+    modal(`<button class="m-close-x" id="a_x" title="Close" aria-label="Close">✕</button><h3 class="m-title" style="padding-right:34px">Mint Stamp art</h3>
       <div class="cp-src">from ${esc(BTC)}</div>
       <p class="fine">Stamps are permanent on-chain art. Keep the image small (a few KB) — every byte is paid for in BTC.</p>
       <label class="cpf"><span>Image</span><input id="a_file" class="m-in" type="file" accept="image/*"/></label>
@@ -213,8 +211,8 @@
       <label class="cpf-check"><input type="checkbox" id="a_div"/> Divisible</label>
       <label class="cpf"><span>Fee (sat/vB) <span class="fine">custom · sub-sat ok (e.g. 0.8)</span></span><input id="a_fee" class="m-in" type="number" min="0.1" step="0.1" value="${FEE}"/></label>
       <div id="a_status" class="statusline" hidden></div>
-      <div class="wbtns"><button class="ghost" id="a_cancel">${exitLabel()}</button><button class="primary" id="a_review">Review</button></div>`);
-    $('#a_cancel').onclick = close;
+      <div class="wbtns"><button class="primary" id="a_review">Review</button></div>`);
+    $('#a_x').onclick = close;
     $('#a_file').onchange = (e) => {
       const f = e.target.files[0]; FILE = null; if (!f) { $('#a_prev').innerHTML = ''; return; }
       if (f.size > STAMP_MAX) { $('#a_prev').innerHTML = `<div class="dapp-warn">⚠ ${(f.size / 1024).toFixed(0)} KB is too large to stamp — keep it under ${(STAMP_MAX / 1024)} KB. Every byte is paid for in BTC; a few KB is typical.</div>`; e.target.value = ''; return; }
