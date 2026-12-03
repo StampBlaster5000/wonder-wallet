@@ -249,6 +249,11 @@
   var LOCK_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>';
   var TERM_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>';
   var PANEL_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3.5" y="5" width="17" height="14" rx="2"/><line x1="14.5" y1="5" x2="14.5" y2="19"/></svg>';
+  var EXPAND_IC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+  var SUN_IC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  var MOON_IC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+  function curTheme() { try { return localStorage.getItem('ww:theme') === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } }
+  function themeIcon() { return curTheme() === 'light' ? SUN_IC : MOON_IC; }
   var XFER_IC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg>';
   var DISP_IC = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8"/><path d="M9.5 14.5c.4 1 1.4 1.5 2.5 1.5 1.4 0 2.4-.7 2.4-1.9 0-2.6-4.6-1.4-4.6-3.9C9.8 9 10.8 8.4 12 8.4c1 0 1.9.4 2.4 1.3M12 7v1.4M12 15.9V17.3" stroke-linecap="round"/></svg>';
   var FIRE_IC = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M12 3c1 3-2 4-2 7 0-1-1.5-1.5-1.5-3C7 9 6 11 6 13.5 6 17 8.7 20 12 20s6-3 6-6.5c0-3.5-3-6-6-10.5z"/></svg>';
@@ -1177,7 +1182,9 @@
       + '<div class="p-brand-mid"><div class="p-name">Wonder Wallet</div><div class="p-sub">' + esc(c.name) + '</div></div>'
       + '<div class="p-icons"><button class="p-ibtn" id="bRefresh" title="Refresh assets"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v5h-5"/></svg></button>'
       + (IN_PANEL ? '' : '<button class="p-ibtn" id="bPanel" title="Dock as side panel">' + PANEL_ICON + '</button>')
-      + (acctKind !== 'watch' ? '<button class="p-ibtn" id="bAdv" title="Advanced — all addresses, sign message, hardware, custom derivation, reveal seed, export keys">' + GEAR_SVG + '</button>' : '')
+      + '<button class="p-ibtn" id="bExpand" title="Open full view (Wonder Terminal)">' + EXPAND_IC + '</button>'
+      + '<button class="p-ibtn" id="bTheme" title="Appearance — switch light / dark">' + themeIcon() + '</button>'
+      + (acctKind !== 'watch' ? '<button class="p-ibtn" id="bAdv" title="Advanced settings">' + GEAR_SVG + '</button>' : '')
       + '<button class="p-ibtn" id="bLock" title="Lock">' + LOCK_SVG + '</button></div></div>'
       + '<div class="acct-bar">' + accountBarBtn() + '</div>'
       + '<div class="total"><div class="amt-wrap"><div class="amt" id="nativeVal">…</div><button class="priv-eye' + (PRIVACY ? ' on' : '') + '" id="bPrivacy" title="' + (PRIVACY ? 'Privacy view ON — show balances' : 'Privacy view (hide balances)') + '">' + (PRIVACY ? EYE_OFF_SVG : EYE_SVG) + '</button></div><div class="lbl" id="nativeLbl">' + (acctKind === 'imported' ? 'imported address' : 'estimated value') + '</div></div>'
@@ -1196,6 +1203,8 @@
     document.getElementById('chainBtn').onclick = chainMenu;
     document.getElementById('bLock').onclick = function () { C.lock(); render(); };
     document.getElementById('bRefresh').onclick = function () { var b = document.getElementById('assetBody'); if (b) b.innerHTML = '<div class="empty">Refreshing…</div>'; var nv = document.getElementById('nativeVal'); if (nv) nv.textContent = '…'; loadAssets(currentAddress()); };
+    var bExp = document.getElementById('bExpand'); if (bExp) bExp.onclick = function () { openTerminal(); };
+    var bThm = document.getElementById('bTheme'); if (bThm) bThm.onclick = function () { var n = curTheme() === 'light' ? 'dark' : 'light'; setTheme(n); bThm.innerHTML = themeIcon(); bThm.title = 'Appearance — switch to ' + (n === 'light' ? 'dark' : 'light'); };
     var acctBtn = document.getElementById('acctBtn'); if (acctBtn) acctBtn.onclick = accountPicker;
     var btBtn = document.getElementById('btcTypeBtn'); if (btBtn) btBtn.onclick = btcTypeMenu;
     var pvBtn = document.getElementById('bPrivacy'); if (pvBtn) pvBtn.onclick = togglePrivacy;
@@ -2505,37 +2514,54 @@
     var isImp = acctKind === 'imported';
     overlay('<div class="stamp-detail"><div class="st-head"><div class="st-htitle">Advanced</div><button class="m-close-x" id="advX" title="Close" aria-label="Close">✕</button></div>'
       + '<div class="adv-menu">'
+      + '<div class="adv-sec">Addresses</div>'
       + '<button class="adv-opt" data-adv="addresses"><b>All addresses</b><span>Every derived address for this account</span></button>'
+      + (isImp ? '' : '<button class="adv-opt" data-adv="custom"><b>Custom derivation path</b><span>Derive an address at a specific path</span></button>')
       + '<button class="adv-opt" data-adv="sign"><b>Sign message</b><span>Prove ownership of an address (BIP-322)</span></button>'
       + '<button class="adv-opt" data-adv="hw"><b>Hardware wallet</b><span>Connect a Ledger / signing device</span></button>'
-      + (isImp ? '' : '<button class="adv-opt" data-adv="custom"><b>Custom derivation path</b><span>Derive an address at a specific path</span></button>'
-        + '<button class="adv-opt danger" data-adv="reveal"><b>Reveal seed phrase</b><span>Show your 12/24-word recovery phrase</span></button>'
-        + '<button class="adv-opt danger" data-adv="secrets"><b>Export private keys</b><span>Export raw keys for this account</span></button>')
+      + '<div class="adv-sec">Security &amp; keys</div>'
       + '<button class="adv-opt danger" data-adv="backup"><b>Backup &amp; Restore</b><span>Full encrypted wallet backup — seed + settings in one file. Guard it like your seed.</span></button>'
+      + (isImp ? '' : '<button class="adv-opt danger" data-adv="secrets2"><b>Reveal secrets ›</b><span>Recovery phrase or raw private keys</span></button>')
       + '<button class="adv-opt" data-adv="autolock"><b>Auto-lock timer</b><span>Change or turn off the idle lock</span></button>'
-      + '<button class="adv-opt" data-adv="theme"><b>Appearance</b><span>Dark or light wallet skin</span></button>'
-      + '<button class="adv-opt" data-adv="network"><b>Network</b><span>Currently on <b>' + (isTN() ? 'Testnet' : 'Mainnet') + '</b> · switch for testing</span></button>'
-      + '<button class="adv-opt" data-adv="reader"><b>Reader endpoint</b><span>' + (isCustomReader() ? 'Custom · ' + esc(short(readerUrl().replace(/^https:\/\//, ''))) : 'Default · wonder-wallet.com') + '</span></button>'
+      + '<div class="adv-sec">Connectivity</div>'
+      + '<button class="adv-opt" data-adv="netconn"><b>Network &amp; connection ›</b><span>' + (isTN() ? 'Testnet' : 'Mainnet') + (isCustomReader() ? ' · custom reader' : '') + '</span></button>'
       + '<button class="adv-opt" data-adv="sites"><b>Connected sites</b><span>dApps allowed to connect to this wallet</span></button>'
-      + '<button class="adv-opt" data-adv="terminal"><b>Wonder Terminal</b><span>Open the full wallet view in a window</span></button>'
       + '</div><button class="btn ghost" id="advClose">Close</button></div>');
     document.getElementById('advX').onclick = closeOv; document.getElementById('advClose').onclick = closeOv;
     document.querySelectorAll('[data-adv]').forEach(function (b) { b.onclick = function () {
       var a = b.dataset.adv;
       if (a === 'addresses') advAllAddresses();
+      else if (a === 'custom') advCustomPath();
       else if (a === 'sign') advSignMessage();
       else if (a === 'hw') { if (IS_HW_WIN) hwConnect(); else openHardwareTab(); }
-      else if (a === 'custom') advCustomPath();
-      else if (a === 'reveal') advRevealSeed();
-      else if (a === 'secrets') advExportKeys();
       else if (a === 'backup') advBackup();
+      else if (a === 'secrets2') advRevealSecrets();
       else if (a === 'autolock') advAutoLock();
-      else if (a === 'theme') advTheme();
-      else if (a === 'network') advNetwork();
-      else if (a === 'reader') advReader();
+      else if (a === 'netconn') advNetConn();
       else if (a === 'sites') { overlay('<div id="wwcsMount"></div>'); if (self.WWConnectedSites) self.WWConnectedSites.render(document.getElementById('wwcsMount'), advancedMenu); else { closeOv(); } }
-      else if (a === 'terminal') { closeOv(); openTerminal(); }
     }; });
+  }
+  // Reveal secrets — the two raw-key-material exports, behind one guarded door (less accidental tapping).
+  function advRevealSecrets() {
+    overlay('<div class="stamp-detail"><div class="st-head"><button class="p-ibtn" id="rsBack" title="Back">←</button><div class="st-htitle">Reveal secrets</div></div>'
+      + '<div class="p-hint">These expose raw key material for this account. Anyone who sees them can take your funds — only reveal them somewhere private.</div>'
+      + '<div class="adv-menu">'
+      + '<button class="adv-opt danger" data-rs="reveal"><b>Reveal seed phrase</b><span>Show your 12/24-word recovery phrase</span></button>'
+      + '<button class="adv-opt danger" data-rs="secrets"><b>Export private keys</b><span>Export raw keys for this account</span></button>'
+      + '</div><button class="btn ghost" id="rsClose">Close</button></div>');
+    document.getElementById('rsBack').onclick = advancedMenu; document.getElementById('rsClose').onclick = closeOv;
+    document.querySelectorAll('[data-rs]').forEach(function (b) { b.onclick = function () { if (b.dataset.rs === 'reveal') advRevealSeed(); else advExportKeys(); }; });
+  }
+  // Network & connection — testnet switch + custom reader endpoint, grouped (both are "where the wallet talks").
+  function advNetConn() {
+    overlay('<div class="stamp-detail"><div class="st-head"><button class="p-ibtn" id="ncBack" title="Back">←</button><div class="st-htitle">Network &amp; connection</div></div>'
+      + '<div class="p-hint">Pick which blockchain network the wallet uses, and which backend it reads public data &amp; broadcasts through. Your keys and seed never touch the backend.</div>'
+      + '<div class="adv-menu">'
+      + '<button class="adv-opt" data-nc="network"><b>Network</b><span>Currently on <b>' + (isTN() ? 'Testnet' : 'Mainnet') + '</b> · switch for testing</span></button>'
+      + '<button class="adv-opt" data-nc="reader"><b>Reader endpoint</b><span>' + (isCustomReader() ? 'Custom · ' + esc(short(readerUrl().replace(/^https:\/\//, ''))) : 'Default · wonder-wallet.com') + '</span></button>'
+      + '</div><button class="btn ghost" id="ncClose">Close</button></div>');
+    document.getElementById('ncBack').onclick = advancedMenu; document.getElementById('ncClose').onclick = closeOv;
+    document.querySelectorAll('[data-nc]').forEach(function (b) { b.onclick = function () { if (b.dataset.nc === 'network') advNetwork(); else advReader(); }; });
   }
   // Global network toggle — Mainnet ↔ Testnet. Switching re-derives testnet addresses (coin type 1')
   // and routes reads to testnet4 / Sepolia / devnet. Keys are the same seed; only the network changes.
@@ -2552,7 +2578,7 @@
       + '</div>'
       + (isTN() ? '<button class="btn" id="nmFaucet" style="margin-top:8px">🚰 Get test coins</button>' : '')
       + '<button class="btn ghost" id="nmClose" style="margin-top:8px">Close</button></div>');
-    document.getElementById('nmBack').onclick = advancedMenu; document.getElementById('nmClose').onclick = closeOv;
+    document.getElementById('nmBack').onclick = advNetConn; document.getElementById('nmClose').onclick = closeOv;
     var fb = document.getElementById('nmFaucet'); if (fb) fb.onclick = testnetFaucet;
     document.querySelectorAll('[data-nm]').forEach(function (b) { b.onclick = function () {
       if (window.WWNetMode) window.WWNetMode.set(b.dataset.nm);
@@ -2605,7 +2631,7 @@
       + '<button class="btn" id="rdSave">Use this endpoint</button>'
       + (custom ? '<button class="btn ghost" id="rdReset" style="margin-top:8px">↺ Reset to default (wonder-wallet.com)</button>' : '')
       + '<button class="btn ghost" id="rdClose" style="margin-top:8px">Close</button></div>');
-    document.getElementById('rdBack').onclick = advancedMenu; document.getElementById('rdClose').onclick = closeOv;
+    document.getElementById('rdBack').onclick = advNetConn; document.getElementById('rdClose').onclick = closeOv;
     var out = document.getElementById('rdOut');
     var say = function (msg, ok) { out.hidden = false; out.textContent = msg; out.style.color = ok ? '#7fd18a' : '#e88'; };
     document.getElementById('rdSave').onclick = function () {

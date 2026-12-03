@@ -558,6 +558,8 @@ button.send-max:hover { border-color: var(--gold); color: var(--gold2); }
 .adv-opt:hover { border-color: var(--gold); }
 .adv-opt.danger b { color: var(--red); }
 .adv-opt.danger:hover { border-color: var(--red); }
+.adv-sec { font-size: 10px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); opacity: .75; margin: 10px 2px 1px; }
+.adv-sec:first-child { margin-top: 2px; }
 /* seed grid (word chips already styled via .seedw) */
 .seedgrid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; margin: 8px 0; }
 .seedgrid.blurred { filter: blur(5px); user-select: none; pointer-events: none; }

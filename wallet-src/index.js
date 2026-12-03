@@ -24,6 +24,7 @@ import { argon2id } from '@noble/hashes/argon2';
 import { base58, base58check, base64, hex } from '@scure/base';
 import { concatBytes } from '@noble/hashes/utils';
 import { Transaction as EvmTx } from 'micro-eth-signer';
+import * as runes from './runes.js'; // Runes + BATL time-lock engine (consensus-critical; golden-vector tested)
 
 const enc = new TextEncoder();
 const b58check = base58check(sha256);
@@ -377,6 +378,121 @@ function buildUnsignedSend({ pubkey, type = 'nativeSegwit', utxos, recipient, am
   const expectVsize = estimateVsize(sel.selected.length, change ? [recipVb, changeVb] : [recipVb], type);
   verifyBuiltOutputs(tx, { recipient, outAmount, fromAddress, change, totalIn: sel.totalIn, feeRate, expectVsize, network });
   return { psbt: base64.encode(tx.toPSBT(0)), fromAddress, recipient, amountSats: outAmount, change, fee: sel.totalIn - outAmount - change, vsize: expectVsize, inputs: sel.selected.map((u) => ({ utxo: `${u.txid}:${u.vout}`, value: u.value })), totalIn: sel.totalIn };
+}
+
+// ── Runes: transfer + BATL time-lock (Runestone edicts; protocol-ordered outputs) ──
+// One builder for both. Output 0 = Runestone OP_RETURN; output 1 = destination (recipient for a send,
+// or the BATL CSV lock address — derived from THIS signer's own taproot key so it's always reclaimable);
+// output 2 = rune change (partial move); then BTC change. Unallocated runes are pinned to the rune-change
+// output via the Runestone pointer, so a partial move can never leak the remainder or burn it. Lock mode
+// requires a taproot source (BATL owner = P2TR / addr-type 81) and embeds the public Nop-127 BATL marker.
+const RUNE_DUST = 330n;    // sats per rune-bearing output (dest / rune-change)
+const RUNE_DUST_VB = 43;   // vbytes of a 330-sat P2TR/P2WPKH rune output
+function buildRuneMove({ mnemonic, passphrase = '', account = 0, index = 0, type = 'taproot', wif = null,
+  runeId, runeInputs, feeInputs = [], moveAmount, recipient = null, lockBlocks = null, changeAddress = null,
+  feeRate, sign = true, prevTxs = {}, network = 'mainnet' }) {
+  if (!runeId || runeId.block == null || runeId.tx == null) throw new Error('rune_id_required');
+  if (!runeInputs || !runeInputs.length) throw new Error('rune_utxo_required');
+  if (lockBlocks && type !== 'taproot') throw new Error('batl_lock_requires_taproot');
+  if (!lockBlocks && !recipient) throw new Error('recipient_required');
+  const net = btcNet(network);
+  let seed = null, node;
+  if (wif) node = importedNode(wif);
+  else { seed = masterSeed(mnemonic, passphrase); node = HDKey.fromMasterSeed(seed).derive(btcPathStr(mnemonic, network, type, account, index)); }
+  const pub = node.publicKey;
+  const p = btcPayment(pub, type, network);
+  const change = changeAddress || p.address;
+
+  // Destination: recipient (send) or the BATL lock address derived from this signer's own key (lock).
+  let destAddress, batl = null;
+  if (lockBlocks) {
+    const xonly = pub.slice(1); // BIP86 taproot x-only — the key that will reclaim after expiry
+    destAddress = runes.batlLockP2tr(xonly, lockBlocks, network).address;
+    batl = { blocks: lockBlocks, ownerXonly: xonly, addrType: runes.ADDR_TYPE.P2TR };
+  } else destAddress = recipient;
+
+  const totalRune = runeInputs.reduce((a, u) => a + BigInt(u.runeAmount), 0n);
+  const move = BigInt(moveAmount);
+  if (move <= 0n || move > totalRune) throw new Error('rune_amount_out_of_range');
+  const runeChange = totalRune - move;
+
+  const runestone = runes.encodeRunestone({
+    edicts: [{ id: { block: Number(runeId.block), tx: Number(runeId.tx) }, amount: move, output: 1 }],
+    pointer: runeChange > 0n ? 2 : null, batl,
+  });
+
+  const inputsAll = [...runeInputs, ...feeInputs];
+  const inSats = inputsAll.reduce((a, u) => a + u.value, 0);
+  const nDust = 1 + (runeChange > 0n ? 1 : 0);
+  const changeVb = OUT_VB[type] || 43;
+  const outVbs = [8 + 1 + runestone.length, outVbForAddr(destAddress, network)];
+  if (runeChange > 0n) outVbs.push(RUNE_DUST_VB);
+  outVbs.push(changeVb);
+  const vsize = estimateVsize(inputsAll.length, outVbs, type);
+  const fee = BigInt(Math.ceil(vsize * feeRate));
+  let btcChange = BigInt(inSats) - RUNE_DUST * BigInt(nDust) - fee;
+  if (btcChange < 0n) throw new Error('insufficient_funds');
+
+  const seq = 0xfffffffd; // RBF
+  const tx = new btc.Transaction({ allowUnknownOutputs: true }); // Runestone OP_RETURN is a non-address output
+  for (const u of inputsAll) addTypedInput(tx, u, type, p, seq, prevTxs);
+  tx.addOutput({ script: runestone, amount: 0n });                  // vout 0 — Runestone
+  tx.addOutputAddress(destAddress, RUNE_DUST, net);                 // vout 1 — rune destination
+  if (runeChange > 0n) tx.addOutputAddress(change, RUNE_DUST, net); // vout 2 — rune change (pointer target)
+  if (btcChange >= 294n) tx.addOutputAddress(change, btcChange, net); else btcChange = 0n;
+
+  const result = { fromAddress: p.address, destAddress, lock: !!lockBlocks, runeId,
+    move: move.toString(), runeChange: runeChange.toString(), fee: Number(fee), btcChange: Number(btcChange),
+    vsize, inputs: inputsAll.map((u) => `${u.txid}:${u.vout}`), runestoneHex: hex.encode(runestone) };
+  if (sign) { tx.sign(node.privateKey); tx.finalize(); result.txhex = hex.encode(tx.extract()); result.txid = tx.id; result.vsize = tx.vsize; }
+  else result.psbt = base64.encode(tx.toPSBT(0));
+  if (seed) seed.fill(0);
+  return result;
+}
+
+// ── Ordinals: inscription transfer (offset-safe) ──
+// The inscription UTXO is input[0] and the recipient is output[0] with the UTXO's FULL value, so every
+// sat of that input — including the inscribed sat at ANY offset — lands on the recipient. The miner fee
+// is paid STRICTLY from separate spendable fee inputs; the inscription's postage is never touched, so the
+// inscription can't be shaved into the fee or change. (Same asset-safety intent as the UTXO verifier.)
+function buildInscriptionSend({ mnemonic, passphrase = '', account = 0, index = 0, type = 'taproot', wif = null,
+  inscriptionUtxo, feeInputs = [], recipient = null, lockBlocks = null, changeAddress = null, feeRate, sign = true, prevTxs = {}, network = 'mainnet' }) {
+  if (!inscriptionUtxo || !inscriptionUtxo.txid) throw new Error('inscription_utxo_required');
+  if (!feeInputs.length) throw new Error('no_fee_utxos'); // fee must come from spendable BTC, never the postage
+  if (lockBlocks && type !== 'taproot') throw new Error('batl_lock_requires_taproot');
+  if (!lockBlocks && !recipient) throw new Error('recipient_required');
+  const net = btcNet(network);
+  let seed = null, node;
+  if (wif) node = importedNode(wif);
+  else { seed = masterSeed(mnemonic, passphrase); node = HDKey.fromMasterSeed(seed).derive(btcPathStr(mnemonic, network, type, account, index)); }
+  const p = btcPayment(node.publicKey, type, network);
+  const change = changeAddress || p.address;
+  // Destination: recipient (transfer) or the BATL lock address derived from THIS signer's taproot key (lock).
+  let dest, marker = null;
+  if (lockBlocks) {
+    const xonly = node.publicKey.slice(1);
+    dest = runes.batlLockP2tr(xonly, lockBlocks, network).address;
+    marker = runes.batlBrc20Marker({ blocks: lockBlocks, ownerXonly: xonly, addrType: runes.ADDR_TYPE.P2TR }); // zero-sat OP_RETURN (vout 1)
+  } else dest = recipient;
+  const inputs = [inscriptionUtxo, ...feeInputs]; // inscription FIRST — its sats map to output[0]
+  const feeTotal = feeInputs.reduce((a, u) => a + u.value, 0);
+  const destVb = outVbForAddr(dest, network), changeVb = OUT_VB[type] || 43;
+  const outVbs = [destVb]; if (marker) outVbs.push(8 + 1 + marker.length); outVbs.push(changeVb);
+  const vsize = estimateVsize(inputs.length, outVbs, type);
+  const fee = Math.ceil(vsize * feeRate);
+  let btcChange = feeTotal - fee; // fee drawn only from fee inputs; postage passes through to dest
+  if (btcChange < 0) throw new Error('insufficient_fee_funds');
+  const seq = 0xfffffffd;
+  const tx = new btc.Transaction({ allowUnknownOutputs: true });
+  for (const u of inputs) addTypedInput(tx, u, type, p, seq, prevTxs);
+  tx.addOutputAddress(dest, BigInt(inscriptionUtxo.value), net);  // vout 0 — full postage → inscription preserved (sent or locked)
+  if (marker) tx.addOutput({ script: marker, amount: 0n });        // vout 1 — BATL recovery marker
+  if (btcChange >= 294) tx.addOutputAddress(change, BigInt(btcChange), net); else btcChange = 0;
+  const result = { fromAddress: p.address, recipient: dest, lock: !!lockBlocks, inscriptionValue: inscriptionUtxo.value, fee, btcChange, vsize, inputs: inputs.map((u) => `${u.txid}:${u.vout}`) };
+  if (sign) { tx.sign(node.privateKey); tx.finalize(); result.txhex = hex.encode(tx.extract()); result.txid = tx.id; result.vsize = tx.vsize; }
+  else result.psbt = base64.encode(tx.toPSBT(0));
+  if (seed) seed.fill(0);
+  return result;
 }
 
 // ── Hardware (Ledger) BTC send ───────────────────────────────────────────────
@@ -1245,6 +1361,10 @@ async function secrets(password, account = 0, index = 0, network = 'mainnet') {
   return deriveSecrets(s.mnemonic, s.passphrase, account, index, network);
 }
 function send(opts) { const s = requireUnlocked(); const wif = opts && opts.importedId ? _importedWif(opts.importedId) : null; return buildSend({ mnemonic: s.mnemonic, passphrase: s.passphrase, ...opts, wif }); }
+// Runes: transfer a rune, or BATL time-lock it (lockBlocks derived from opts.blocks). Both require unlock.
+function runeSend(opts) { const s = requireUnlocked(); const wif = opts && opts.importedId ? _importedWif(opts.importedId) : null; return buildRuneMove({ mnemonic: s.mnemonic, passphrase: s.passphrase, ...opts, lockBlocks: null, wif }); }
+function batlLock(opts) { const s = requireUnlocked(); const wif = opts && opts.importedId ? _importedWif(opts.importedId) : null; return buildRuneMove({ mnemonic: s.mnemonic, passphrase: s.passphrase, ...opts, recipient: null, lockBlocks: opts.blocks, wif }); }
+function inscriptionSend(opts) { const s = requireUnlocked(); const wif = opts && opts.importedId ? _importedWif(opts.importedId) : null; return buildInscriptionSend({ mnemonic: s.mnemonic, passphrase: s.passphrase, ...opts, wif }); }
 // Session-based wrapper for the dApp provider's ww_signPsbt (the approval window calls this after the
 // user approves). Signs only our inputs, sighash-allowlisted (see signProviderPsbt). Requires unlock.
 function signProvider(opts) { const s = requireUnlocked(); const wif = opts && opts.importedId ? _importedWif(opts.importedId) : null; return signProviderPsbt(opts.psbt, opts, s.mnemonic, s.passphrase, opts.account || 0, opts.index || 0, opts.type || 'nativeSegwit', opts.prevTxs || {}, wif, opts.network || 'mainnet'); }
@@ -1301,6 +1421,52 @@ function selfTest() {
     cwAccount: (() => { const c = deriveAccounts('voice flame certainly anyone former raw limit king rhythm tumble crystal earth', '', 0, 0);
       return c.bitcoin.legacy.address === '1F2MFgLaQNLCTFCMWhffEG43GtxPxu6KWM' && c.bitcoin.legacy.path === "m/0'/0/0"
         && /^bc1q/.test(c.bitcoin.nativeSegwit.address) && /^0x/.test(c.ethereum.address) && c.solana.address.length > 30; })(),
+    // Runes + BATL time-lock engine — LEB128 / Runestone / markers / lock-address + a full lock↔reclaim
+    // script-path round-trip. A failure here means a rune transfer or time-lock could be mis-encoded
+    // (burned / stranded funds) — hard stop before anything broadcasts.
+    runes: runes.runesSelfTest().all,
+    // Phase B: rune transfer + BATL lock tx ASSEMBLY (build → sign → decode its Runestone). Partial send
+    // must pin the remainder via pointer=2; lock must send to the lock address derived from THIS key.
+    runesTx: (() => {
+      try {
+        const rin = [{ txid: 'aa'.repeat(32), vout: 0, value: 546, runeAmount: 1000n }];
+        const fin = [{ txid: 'bb'.repeat(32), vout: 1, value: 50000 }];
+        const rid = { block: 840000, tx: 3 };
+        const snd = buildRuneMove({ mnemonic: M, type: 'taproot', runeId: rid, runeInputs: rin, feeInputs: fin, moveAmount: 600n, recipient: a.bitcoin.taproot.address, feeRate: 5 });
+        const sd = runes.decodeRunestone(hex.decode(snd.runestoneHex));
+        const okSend = !!snd.txhex && snd.runeChange === '400' && sd.edicts.length === 1 && sd.edicts[0].amount === 600n && sd.edicts[0].output === 1 && sd.pointer === 2 && !sd.batl;
+        const lk = buildRuneMove({ mnemonic: M, type: 'taproot', runeId: rid, runeInputs: rin, feeInputs: fin, moveAmount: 1000n, lockBlocks: 144, feeRate: 5 });
+        const ld = runes.decodeRunestone(hex.decode(lk.runestoneHex));
+        const okLock = !!lk.txhex && lk.runeChange === '0' && ld.batl && ld.batl.blocks === 144
+          && lk.destAddress === runes.batlLockP2tr(ld.batl.ownerXonly, 144, 'mainnet').address;
+        return okSend && okLock;
+      } catch (_) { return false; }
+    })(),
+    // Ordinals inscription transfer: full postage → recipient (vout 0), fee only from fee inputs.
+    inscriptionTx: (() => {
+      try {
+        const ins = { txid: 'cc'.repeat(32), vout: 0, value: 10000 };
+        const fin = [{ txid: 'dd'.repeat(32), vout: 1, value: 20000 }];
+        const r = buildInscriptionSend({ mnemonic: M, type: 'taproot', inscriptionUtxo: ins, feeInputs: fin, recipient: a.bitcoin.taproot.address, feeRate: 5 });
+        const tx = btc.Transaction.fromRaw(hex.decode(r.txhex), { allowUnknownOutputs: true, disableScriptCheck: true });
+        // vout 0 must carry EXACTLY the inscription postage (10000) so no inscribed sat leaks to fee/change
+        return !!r.txhex && Number(tx.getOutput(0).amount) === 10000 && r.fee > 0 && r.fee <= 20000 && (r.btcChange === 0 || r.btcChange === 20000 - r.fee);
+      } catch (_) { return false; }
+    })(),
+    // BRC-20 BATL lock of an existing transfer inscription: vout0 = lock addr (full postage), vout1 = marker.
+    brc20Lock: (() => {
+      try {
+        const ins = { txid: 'cc'.repeat(32), vout: 0, value: 546 };
+        const fin = [{ txid: 'dd'.repeat(32), vout: 1, value: 20000 }];
+        const r = buildInscriptionSend({ mnemonic: M, type: 'taproot', inscriptionUtxo: ins, feeInputs: fin, lockBlocks: 144, feeRate: 5 });
+        const tx = btc.Transaction.fromRaw(hex.decode(r.txhex), { allowUnknownOutputs: true, disableScriptCheck: true });
+        const o1 = tx.getOutput(1); // the marker OP_RETURN
+        const dec = btc.Script.decode(o1.script); const mp = dec[dec.length - 1];
+        const okMarker = dec[0] === 'RETURN' && hex.encode(mp.slice(0, 4)) === '4241544c' && mp[4] === 1 && mp[6] === 144 && mp[39] === 81;
+        return !!r.txhex && r.lock === true && Number(tx.getOutput(0).amount) === 546 && Number(o1.amount) === 0 && okMarker
+          && r.recipient === runes.batlLockP2tr(mp.slice(7, 39), 144, 'mainnet').address;
+      } catch (_) { return false; }
+    })(),
   };
   checks.all = Object.values(checks).every(Boolean);
   return { checks, derived: a };
@@ -1314,7 +1480,7 @@ const WonderCore = {
   isCwPhrase, cwSeedHex, cwDeriveAddrs, // Counterwallet / FreeWallet legacy passphrase (Electrum-v1)
   send, signMessage, signMessageImported, signCp, signStamp, psbtInputs, decodeTxOutputs, addrHash, sendEvm, sendSol, sendSpl, sendCnft, ethPersonalSign, buildSend, buildUnsignedSend, signMessageBIP322, bip322SignWithKey, bsmSignWithKey, signCpPsbt, signStampPsbt, signEvm,
   personalSign, personalSignWithKey, buildSolTransfer, buildSplTransfer, buildCnftTransfer, erc20TransferData, erc20ApproveData, estimateVsize, buildHwSend, finalizeHwSend, txidOf,
-  ethSignTypedData, eip712Digest, signTypedDataWithKey, btcNet, btcPaths, version: '0.11.1', // 0.11.1: legacy inputs sign from a PSBT's own nonWitnessUtxo (no separate prevTxs needed) | 0.11.0: Counterwallet/FreeWallet passphrase support
+  ethSignTypedData, eip712Digest, signTypedDataWithKey, btcNet, btcPaths, runes, buildRuneMove, runeSend, batlLock, buildInscriptionSend, inscriptionSend, version: '0.12.0', // 0.12.0: Runes engine (Runestone codec) + Runes/BRC-20 BATL time-locks + Rune/Ordinal/BRC-20 transfers // 0.11.1: legacy inputs sign from a PSBT's own nonWitnessUtxo (no separate prevTxs needed) | 0.11.0: Counterwallet/FreeWallet passphrase support
 };
 
 // SECURITY (audit H1/H3): expose only the minimal app API on `window` — NOT the raw-key
@@ -1323,7 +1489,7 @@ const WonderCore = {
 const PUBLIC_API = {
   generateMnemonic, validateMnemonic, hasVault, createVault, unlock, lock, isUnlocked, destroyVault, exportVaultBlob, exportBackup, importVaultBlob,
   importKey, importKeys, removeImportedKey, importedAccounts, importedAddresses,
-  accounts, secrets, revealSeed, deriveCustom, deriveReceiveAddrs, isCwPhrase, cwDeriveAddrs, send, signMessage, signMessageImported, signCp, signStamp, psbtInputs, decodeTxOutputs, describePsbt, signProviderPsbt, signProvider, buildUnsignedSend, addrHash, sendEvm, sendSol, sendSpl, sendCnft, solSignMessage, solSignTransaction,
+  accounts, secrets, revealSeed, deriveCustom, deriveReceiveAddrs, isCwPhrase, cwDeriveAddrs, send, runeSend, batlLock, inscriptionSend, signMessage, signMessageImported, signCp, signStamp, psbtInputs, decodeTxOutputs, describePsbt, signProviderPsbt, signProvider, buildUnsignedSend, addrHash, sendEvm, sendSol, sendSpl, sendCnft, solSignMessage, solSignTransaction,
   buildHwSend, finalizeHwSend, finalizeSignedPsbt, txidOf, // hardware (Ledger) BTC send + external-wallet PSBT finalize (Horizon/XCP) — all keyless
   ethPersonalSign, ethSignTypedData, erc20TransferData, erc20ApproveData, selfTest,
   resumeSession, getSessionSecret, onLockChange, armAutoLock, // cross-surface session (extension)

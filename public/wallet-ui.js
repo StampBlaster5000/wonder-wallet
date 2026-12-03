@@ -24,6 +24,10 @@
   // Appearance skin (dark "Midnight" / light "Parchment") — saved per device. Apply ASAP to avoid a flash.
   try { if (localStorage.getItem('ww:theme') === 'light') document.documentElement.classList.add('theme-light'); } catch (e) {}
   function setThemeT(t) { try { localStorage.setItem('ww:theme', t === 'light' ? 'light' : 'dark'); } catch (e) {} document.documentElement.classList.toggle('theme-light', t === 'light'); }
+  const SUN_IC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  const MOON_IC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+  function curThemeLight() { try { return localStorage.getItem('ww:theme') === 'light'; } catch (e) { return false; } }
+  function themeIconT() { return curThemeLight() ? SUN_IC : MOON_IC; }
   function themeMenu() {
     let cur = 'dark'; try { cur = localStorage.getItem('ww:theme') === 'light' ? 'light' : 'dark'; } catch (e) {}
     const opt = (val, name, desc) => `<button class="adv-opt${val === cur ? ' on' : ''}" data-theme="${val}"><b>${esc(name)}${val === cur ? ' ✓' : ''}</b><span>${esc(desc)}</span></button>`;
@@ -274,7 +278,7 @@
       </div>
       <div class="dash-actions wbtns" id="dashActions"></div>
       <div class="dash-tabs">
-        <div class="dash-assettabs"><button class="datab${dashTab === 'tokens' ? ' on' : ''}" data-tab="tokens">Tokens</button><button class="datab${dashTab === 'collectibles' ? ' on' : ''}" data-tab="collectibles">Collectibles</button></div>
+        <div class="dash-assettabs" id="dashAssetTabs"></div>
       </div>
       <div class="addr-row" style="margin:2px 0 8px"><span class="addr-chip" data-copy="${esc(addr)}" title="Copy address">${esc(shortA(addr))}</span></div>
       <div id="dashAssets" class="dash-assets"><div class="fine">Loading Bitcoin assets…</div></div>
@@ -307,7 +311,7 @@
     let feeRate = fees.halfHourFee || 6;
     // Fetch the spendable UTXO set + BTC price ONCE up front — powers the available balance, Max, and USD.
     let spendable = [], spendableSats = 0, btcUsd = 0;
-    try { const cc = await fetch(`api/btc/${from}/coincontrol`).then((r) => r.json()); spendable = (cc.utxos || []).filter((u) => u.category === 'spendable' && !u.frozen && !u.timelocked).map((u) => ({ txid: u.txid, vout: u.vout, value: u.value })); spendableSats = spendable.reduce((a, u) => a + u.value, 0); } catch (_) {}
+    try { const cc = await fetch(`api/btc/${from}/coincontrol`).then((r) => r.json()); spendable = (cc.utxos || []).filter((u) => u.category === 'spendable' && !u.frozen && !u.timelocked && !(window.WWAttachHold && window.WWAttachHold.has(u.txid + ':' + u.vout))).map((u) => ({ txid: u.txid, vout: u.vout, value: u.value })); spendableSats = spendable.reduce((a, u) => a + u.value, 0); } catch (_) {}
     try { if (!isTN()) btcUsd = (await fetch('api/prices').then((r) => r.json())).bitcoin || 0; } catch (_) {}
     const usd = (sats) => { const u = (Number(sats) / 1e8) * btcUsd; return u ? ' ≈ $' + u.toLocaleString('en-US', { maximumFractionDigits: 2 }) : ''; };
     const availBtc = (spendableSats / 1e8).toLocaleString('en-US', { maximumFractionDigits: 8 });
@@ -745,7 +749,7 @@
       <div class="wallet-topbar">
         <div class="wt-left">${chainBtnHtml(chainSwitchable)}</div>
         <div class="wt-center"><span class="net-mount" id="wwNetMount"></span></div>
-        <div class="wt-right">${isW ? '' : `<button class="ghost sm ib" id="bAdvanced" title="Advanced" aria-label="Advanced settings">${GEAR_IC}</button>`}<button class="ghost sm ib" id="bLock" title="Lock wallet" aria-label="Lock wallet">${LOCK_IC}</button></div>
+        <div class="wt-right"><button class="ghost sm ib" id="bTheme" title="Appearance — switch light / dark" aria-label="Appearance">${themeIconT()}</button>${isW ? '' : `<button class="ghost sm ib" id="bAdvanced" title="Advanced" aria-label="Advanced settings">${GEAR_IC}</button>`}<button class="ghost sm ib" id="bLock" title="Lock wallet" aria-label="Lock wallet">${LOCK_IC}</button></div>
       </div>
       <div class="dash-head">
         <div class="dash-head-l">
@@ -762,7 +766,7 @@
       </div>
       <div class="dash-actions wbtns" id="dashActions"></div>
       <div class="dash-tabs">
-        <div class="dash-assettabs"><button class="datab${dashTab === 'tokens' ? ' on' : ''}" data-tab="tokens">Tokens</button><button class="datab${dashTab === 'collectibles' ? ' on' : ''}" data-tab="collectibles">Collectibles</button></div>
+        <div class="dash-assettabs" id="dashAssetTabs"></div>
       </div>
       <div id="dashAssets" class="dash-assets"><div class="fine">Loading ${esc(DCH[dashChain].name)} assets…</div></div>
       <div class="wallet-foot" id="walletFoot">
@@ -775,6 +779,7 @@
     if ($('#btcTypeBtn')) $('#btcTypeBtn').onclick = () => btcTypeMenu();
     $('#bLock').onclick = () => { C.lock(); render(); };
     if ($('#bAdvanced')) $('#bAdvanced').onclick = () => dashAdvancedMenu(acc);
+    if ($('#bTheme')) $('#bTheme').onclick = () => { const n = curThemeLight() ? 'dark' : 'light'; setThemeT(n); $('#bTheme').innerHTML = themeIconT(); $('#bTheme').title = 'Appearance — switch to ' + (n === 'light' ? 'dark' : 'light'); };
     wireWalletTools();
     syncNetBadge(true, true); // mount the Mainnet/Testnet toggle chip into the top row (dash-head), plus the testnet banner
     body().querySelectorAll('.datab').forEach((b) => (b.onclick = () => { dashTab = b.dataset.tab; body().querySelectorAll('.datab').forEach((x) => x.classList.toggle('on', x === b)); renderDashAssets(acc); }));
@@ -1038,7 +1043,7 @@
         <div class="bal-actions" id="balActions"><button class="ghost sm" data-a="receive">Receive</button></div>
       </div>
       <div class="dash-tabs">
-        <div class="dash-assettabs"><button class="datab${dashTab === 'tokens' ? ' on' : ''}" data-tab="tokens">Tokens</button><button class="datab${dashTab === 'collectibles' ? ' on' : ''}" data-tab="collectibles">Collectibles</button></div>
+        <div class="dash-assettabs" id="dashAssetTabs"></div>
       </div>
       <div class="addr-row" style="margin:2px 0 8px">${agg
         ? `<span class="addr-chip" id="aggChip" title="Combined across every used receiving address">⊕ ${hwAgg ? hwAgg.usedCount + ' address' + (hwAgg.usedCount === 1 ? '' : 'es') + ' with holdings' : 'aggregating…'}</span><button class="mini" id="hwSingle" title="Back to the single-address view">← single</button>`
@@ -1505,6 +1510,16 @@
             primary: !!n.primary, expire: n.expire, deploy: n.deploy, addressRecord: n.addressRecord,
           }));
         } catch (_) {}
+        // Ordinals + Runes: the ord index is a heavier per-UTXO scan, so load it lazily and light up the
+        // Ordinals / Runes tabs when it lands — the fast XCP/SRC-20/Stamps tabs render first either way.
+        res.ordinals = []; res.runes = []; res.brc20 = [];
+        fetch('api/btc/' + encodeURIComponent(addr) + '/ord').then((r) => r.json()).then((o) => {
+          if (seq !== dashSeq) return; // user switched address/chain mid-scan
+          res.ordinals = (o.inscriptions || []).map((it) => ({ kind: 'ord', id: it.id, title: it.number != null ? ('#' + it.number) : shortA(it.id), img: 'api/ord/content/' + encodeURIComponent(it.id), mime: it.mime || null }));
+          res.runes = (o.runes || []).map((rn) => ({ kind: 'rune', name: rn.symbol ? (rn.name + ' ' + rn.symbol) : rn.name, amount: rn.amount }));
+          res.brc20 = (o.brc20 || []).map((b) => ({ kind: 'brc20', name: b.tick, tick: b.tick, amount: b.balance, transferrable: b.transferrable }));
+          if (DASH_ASSETS === res) renderDashAssets(DASH_ACC); // repaint so the new tabs appear
+        }).catch(() => {});
       } else if (ch === 'eth') {
         const e = await fetch('api/eth/' + encodeURIComponent(addr)).then((r) => r.json());
         res.tokens = (e.tokens || []).map((t) => ({ kind: 'erc20', name: t.symbol, amount: t.amount, address: t.address, decimals: t.decimals }));
@@ -1542,6 +1557,9 @@
     if (!t) return '';
     if (t.stamp != null) return 'st:' + t.stamp;                                              // Bitcoin Stamp
     if (t.kind === 'name') return 'nm:' + String(t.name || t.title).toUpperCase();             // .btc name
+    if (t.kind === 'ord') return 'o:' + String(t.id);                                          // Ordinal inscription
+    if (t.kind === 'rune') return 'r:' + String(t.name).toUpperCase();                         // Rune
+    if (t.kind === 'brc20') return 'b:' + String(t.tick || t.name).toUpperCase();              // BRC-20 (distinct from SRC-20's 's:')
     if (t.contract) return 'e:' + String(t.contract).toLowerCase() + ':' + (t.tokenId != null ? t.tokenId : ''); // ETH NFT
     if (t.id) return 'so:' + String(t.id);                                                     // SOL NFT
     if (t.tick || t.kind === 'src20' || t.src20) return 's:' + String(t.tick || t.name).toUpperCase();
@@ -1555,6 +1573,43 @@
   const FAV_STAR = '★';
   const abbrevQty = (q) => { const n = Number(q); if (!isFinite(n)) return String(q); if (n >= 1e9) return +(n / 1e9).toFixed(1) + 'B'; if (n >= 1e6) return +(n / 1e6).toFixed(1) + 'M'; return n.toLocaleString('en-US'); }; // full up to 999,999, then M/B
 
+  // ── Smart asset tabs ──────────────────────────────────────────────────────────────────────
+  // The tab bar is DERIVED from what the ACTIVE (session) address actually holds — a category only
+  // earns a tab (count-badged) when it has items, so an address holding only XCP shows just "XCP".
+  // BTC splits the old Tokens/Collectibles into XCP · SRC-20 · Stamps (.btc names ride under Stamps).
+  // Ordinals/Runes/BRC-20 are reserved: their tabs light up automatically the moment the data layer
+  // starts returning DASH_ASSETS.ordinals / .runes / .brc20 — no further UI wiring needed here.
+  const CAT_SPECS = {
+    btc: [
+      { key: 'xcp',      label: 'XCP',      type: 'tokens', src: 'tokens',       pred: (t) => t.kind === 'cp' },
+      { key: 'src20',    label: 'SRC-20',   type: 'tokens', src: 'tokens',       pred: (t) => t.kind === 'src20' },
+      { key: 'stamps',   label: 'Stamps',   type: 'grid',   src: 'collectibles' },
+      { key: 'ordinals', label: 'Ordinals', type: 'grid',   src: 'ordinals' },
+      { key: 'runes',    label: 'Runes',    type: 'tokens', src: 'runes' },
+      { key: 'brc20',    label: 'BRC-20',   type: 'tokens', src: 'brc20' },
+    ],
+    eth: [
+      { key: 'tokens',       label: 'Tokens', type: 'tokens', src: 'tokens' },
+      { key: 'collectibles', label: 'NFTs',   type: 'grid',   src: 'collectibles' },
+    ],
+    sol: [
+      { key: 'tokens',       label: 'Tokens', type: 'tokens', src: 'tokens' },
+      { key: 'collectibles', label: 'NFTs',   type: 'grid',   src: 'collectibles' },
+    ],
+  };
+  function dashCats() {
+    const A = DASH_ASSETS || {};
+    const specs = CAT_SPECS[dashChain] || CAT_SPECS.btc;
+    return specs.map((s) => ({ ...s, items: (A[s.src] || []).filter(s.pred || (() => true)) }));
+  }
+  function renderAssetTabs(acc, cats, active) {
+    const bar = $('#dashAssetTabs'); if (!bar) return;
+    const shown = cats.filter((c) => c.items.length > 0);
+    const tabs = shown.length ? shown : [active];
+    bar.innerHTML = tabs.map((c) => `<button class="datab${c.key === active.key ? ' on' : ''}" data-tab="${c.key}">${esc(c.label)}${c.items.length ? ` <span class="datab-n" style="opacity:.55;font-size:.85em;margin-left:3px">${c.items.length}</span>` : ''}</button>`).join('');
+    bar.querySelectorAll('.datab').forEach((b) => (b.onclick = () => { dashTab = b.dataset.tab; renderDashAssets(acc); }));
+  }
+
   function renderDashAssets(acc) {
     DASH_ACC = acc; // cache for privacy-toggle repaint
     const chip = $('#pnameChip');
@@ -1566,18 +1621,25 @@
     }
     const box = $('#dashAssets'); if (!box) return;
     if (!DASH_ASSETS) { box.innerHTML = '<div class="fine">Loading…</div>'; return; }
-    if (dashTab === 'tokens') {
-      if (!DASH_ASSETS.tokens.length) { box.innerHTML = `<div class="dash-empty">No tokens on this ${esc(DCH[dashChain].name)} address.</div>`; return; }
-      const favs = loadFavs();
-      DASH_ASSETS.tokens.sort((a, b) => (favs.has(favKey(b)) ? 1 : 0) - (favs.has(favKey(a)) ? 1 : 0)); // favorites pinned on top (stable sort keeps the rest)
-      const nTok = DASH_ASSETS.tokens.length;
+    const cats = dashCats();
+    const visible = cats.filter((c) => c.items.length > 0);
+    const active = visible.find((c) => c.key === dashTab) || visible[0] || cats[0];
+    dashTab = active.key;
+    renderAssetTabs(acc, cats, active);
+    const srcArr = DASH_ASSETS[active.src] || [];
+    const favs = loadFavs();
+    srcArr.sort((a, b) => (favs.has(favKey(b)) ? 1 : 0) - (favs.has(favKey(a)) ? 1 : 0)); // favorites pinned on top (stable sort keeps the rest)
+    const catItems = []; srcArr.forEach((it, i) => { if (!active.pred || active.pred(it)) catItems.push([it, i]); });
+    if (active.type === 'tokens') {
+      if (!catItems.length) { box.innerHTML = `<div class="dash-empty">No ${esc(active.label)} on this ${esc(DCH[dashChain].name)} address.</div>`; return; }
+      const nTok = catItems.length;
       box.innerHTML = `<div class="tok-grid-wrap" style="max-height:430px;overflow-y:auto;padding-right:2px">
-        <div class="tok-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:6px">${DASH_ASSETS.tokens.map((t, i) => {
+        <div class="tok-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:6px">${catItems.map(([t, i]) => {
         const ic = t.img ? `<img class="at-ic" loading="lazy" src="api/img?url=${encodeURIComponent(t.img)}"/>`
           : (t.kind === 'cp' && t.asset ? `<img class="at-ic" loading="lazy" alt="" src="api/cp/assetimg/${encodeURIComponent(t.asset)}" data-cpic="${esc(String(t.name || '?').slice(0, 2))}"/>`
             : `<span class="at-ic ph">${esc(String(t.name || '?').slice(0, 2))}</span>`);
         const act = ((acc || acctKind === 'connected') && t.kind === 'src20') ? `<button class="mini" data-send="${i}">Send</button>` : (t.kind === 'cp' ? (acctKind === 'connected' ? `<button class="mini" data-cpsend="${i}">Send</button>` : `<button class="mini" data-cp="${i}">View</button>`) : '');
-        const nameAttr = t.kind === 'cp' ? ` data-cprow="${i}" title="View asset" style="cursor:pointer;display:flex;align-items:center;gap:8px;flex:1;min-width:0"` : ` style="display:flex;align-items:center;gap:8px;flex:1;min-width:0"`;
+        const nameAttr = t.kind === 'cp' ? ` data-cprow="${i}" title="View asset" style="cursor:pointer;display:flex;align-items:center;gap:8px;flex:1;min-width:0"` : ((t.kind === 'rune' || t.kind === 'brc20') ? ` data-batl="${i}" title="View asset" style="cursor:pointer;display:flex;align-items:center;gap:8px;flex:1;min-width:0"` : ` style="display:flex;align-items:center;gap:8px;flex:1;min-width:0"`);
         return `<div class="tok-cell" style="background:var(--surface2,#17131f);border:1px solid var(--border,#2a2436);border-radius:9px;padding:8px 10px;min-width:0">
           <div style="display:flex;align-items:center;gap:6px"><button class="fav-star${favs.has(favKey(t)) ? ' on' : ''}" data-fav="${i}" title="Pin favorite">${FAV_STAR}</button><span${nameAttr}>${ic}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.name)}</span></span>${act}</div>
           <div class="at-amt" style="font-weight:600;font-size:13px;margin-top:4px;word-break:break-all;opacity:.92">${esc(mask(String(t.amount)))}</div></div>`;
@@ -1585,7 +1647,7 @@
         ${nTok > 20 ? `<button class="ghost sm" id="tokExpand" style="margin-top:8px;width:100%">Show all ${nTok}</button>` : ''}`;
       const assetFrom = acctKind === 'imported' ? impBtcAddr() : (acc && acc.bitcoin ? acctBtcAddr(acc) : null); // the CURRENTLY-SELECTED btc type (Legacy/Taproot/…), not hardcoded native segwit — matches the loaded assets
       box.querySelectorAll('[data-send]').forEach((b) => (b.onclick = () => {
-        const t = DASH_ASSETS.tokens[+b.dataset.send]; if (!t) return;
+        const t = srcArr[+b.dataset.send]; if (!t) return;
         if (acctKind === 'connected') { renderConnectedSrc20Send(t.tick, t.amount); return; }
         if (acctKind === 'hardware') { // Ledger: compose here, sign on-device via the connected-style signer
           const hw = window.__hardwareWallet;
@@ -1595,12 +1657,13 @@
         }
         if (window.MintingModules) window.MintingModules.sendSrc20(acc.account, assetFrom, t.tick);
       }));
-      box.querySelectorAll('[data-fav]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const t = DASH_ASSETS.tokens[+b.dataset.fav]; if (!t) return; toggleFav(t); renderDashAssets(acc); }));
-      const openCp = (i) => { const t = DASH_ASSETS.tokens[+i]; if (t) cpTokenDetailModal(t, acc); };
+      box.querySelectorAll('[data-fav]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const t = srcArr[+b.dataset.fav]; if (!t) return; toggleFav(t); renderDashAssets(acc); }));
+      const openCp = (i) => { const t = srcArr[+i]; if (t) cpTokenDetailModal(t, acc); };
       box.querySelectorAll('[data-cp]').forEach((b) => (b.onclick = () => openCp(b.dataset.cp)));
       box.querySelectorAll('[data-cprow]').forEach((el) => (el.onclick = () => openCp(el.dataset.cprow)));
-      const tExp = $('#tokExpand'); if (tExp) tExp.onclick = () => { const w = box.querySelector('.tok-grid-wrap'); if (!w) return; const collapsed = w.style.maxHeight !== 'none'; w.style.maxHeight = collapsed ? 'none' : '430px'; tExp.textContent = collapsed ? 'Collapse' : 'Show all ' + DASH_ASSETS.tokens.length; };
-      box.querySelectorAll('[data-cpsend]').forEach((b) => (b.onclick = () => { const t = DASH_ASSETS.tokens[+b.dataset.cpsend]; if (t) renderConnectedCpSend(t); }));
+      box.querySelectorAll('[data-batl]').forEach((el) => (el.onclick = () => { const t = srcArr[+el.dataset.batl]; if (t) batlAssetDetailModal(t, acc); }));
+      const tExp = $('#tokExpand'); if (tExp) tExp.onclick = () => { const w = box.querySelector('.tok-grid-wrap'); if (!w) return; const collapsed = w.style.maxHeight !== 'none'; w.style.maxHeight = collapsed ? 'none' : '430px'; tExp.textContent = collapsed ? 'Collapse' : 'Show all ' + nTok; };
+      box.querySelectorAll('[data-cpsend]').forEach((b) => (b.onclick = () => { const t = srcArr[+b.dataset.cpsend]; if (t) renderConnectedCpSend(t); }));
       // CP token icons are embedded <img> so the extension shim can rewrite the relative api/ src
       // (a JS-set new Image().src is invisible to the shim). If art doesn't resolve, drop back to the
       // 2-letter placeholder. Handle the already-errored case for fast 404s.
@@ -1611,10 +1674,9 @@
         if (img.complete && !img.naturalWidth) fail();
       });
     } else {
-      if (!DASH_ASSETS.collectibles.length) { box.innerHTML = `<div class="dash-empty">${esc(DASH_ASSETS.note || ('No collectibles on this ' + DCH[dashChain].name + ' address.'))}</div>`; return; }
-      const cfavs = loadFavs();
-      DASH_ASSETS.collectibles.sort((a, b) => (cfavs.has(favKey(b)) ? 1 : 0) - (cfavs.has(favKey(a)) ? 1 : 0)); // favorites pinned on top
-      box.innerHTML = `<div class="dash-nft-grid">${DASH_ASSETS.collectibles.map((n, i) => {
+      if (!catItems.length) { box.innerHTML = `<div class="dash-empty">${esc(DASH_ASSETS.note || ('No ' + active.label + ' on this ' + DCH[dashChain].name + ' address.'))}</div>`; return; }
+      const cfavs = favs;
+      box.innerHTML = `<div class="dash-nft-grid">${catItems.map(([n, i]) => {
         const nameCls = n.kind === 'name' ? ' dnft-name' : '';
         const ph = n.kind === 'name' ? `<span class="dnft-ph name-ph">${esc((n.name || '').replace('.btc', ''))}<small>.btc</small></span>` : '<span class="dnft-ph"></span>';
         const star = n.kind === 'name' && n.primary ? `<span class="dnft-star" title="Primary name">${STAR}</span>` : '';
@@ -1622,18 +1684,29 @@
         const qtyTag = (n.qty != null && n.qty > 1) ? `<span class="dnft-tqty" title="You hold ${esc(String(n.qty))}">×${esc(abbrevQty(n.qty))}</span>` : '';
         // Render by MIME, not by load failure: only genuine HTML / recursive stamps get the iframe + HTML
         // badge. Image stamps use <img>; a slow/errored image falls back to a neutral "couldn't load" state.
-        const isHtmlStamp = n.stamp != null && n.mime && /html|javascript|text\//i.test(n.mime);
+        const selfHtml = n.mime && /html|javascript|text\//i.test(n.mime);
+        const isHtmlStamp = n.stamp != null && selfHtml;
+        const isHtmlOrd = n.kind === 'ord' && selfHtml;
         let media = ph, badge = '';
         if (isHtmlStamp) {
           media = `<iframe class="dnft-frame" sandbox="allow-scripts" scrolling="no" loading="lazy" src="api/stamp/${encodeURIComponent(n.stamp)}/content"></iframe>`;
           badge = '<span class="htmlbadge">HTML</span>';
+        } else if (isHtmlOrd) {
+          media = `<iframe class="dnft-frame" sandbox="allow-scripts" scrolling="no" loading="lazy" src="${esc(n.img)}"></iframe>`;
+          badge = `<span class="htmlbadge">${/html|javascript/i.test(n.mime) ? 'HTML' : 'TXT'}</span>`; // text/plain brc-20 inscriptions aren't HTML
         } else if (n.img) {
-          media = `<img loading="lazy"${n.stamp != null ? ` data-stamperr="${esc(String(n.stamp))}"` : ''} src="${esc(n.img)}"/>`;
+          media = `<img loading="lazy"${n.stamp != null ? ` data-stamperr="${esc(String(n.stamp))}"` : (n.kind === 'ord' ? ' data-orderr="1"' : '')} src="${esc(n.img)}"/>`;
         }
         return `<div class="dnft${nameCls}" data-i="${i}" title="${esc(n.title)}${n.qty != null ? ' · you hold ' + esc(String(n.qty)) : ''}">${favB}${star}${media}${badge}<div class="dnft-t"><span class="dnft-tnum">${n.compressed ? 'c·' : ''}${esc(n.title)}</span>${qtyTag}</div></div>`;
       }).join('')}</div>`;
-      box.querySelectorAll('.dnft-fav[data-fav]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const n = DASH_ASSETS.collectibles[+b.dataset.fav]; if (!n) return; toggleFav(n); renderDashAssets(acc); }));
-      box.querySelectorAll('.dnft').forEach((cell) => (cell.onclick = () => { const n = DASH_ASSETS.collectibles[+cell.dataset.i]; if (!n) return; if (n.kind === 'name') nameDetailModal(n, acc); else if (n.stamp != null) stampDetailModal(n, acc); else nftDetailModal(n, acc); }));
+      box.querySelectorAll('.dnft-fav[data-fav]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const n = srcArr[+b.dataset.fav]; if (!n) return; toggleFav(n); renderDashAssets(acc); }));
+      box.querySelectorAll('.dnft').forEach((cell) => (cell.onclick = () => { const n = srcArr[+cell.dataset.i]; if (!n) return; if (n.kind === 'name') nameDetailModal(n, acc); else if (n.stamp != null) stampDetailModal(n, acc); else if (n.kind === 'ord') ordDetailModal(n, acc); else nftDetailModal(n, acc); }));
+      // Inscription image failed to load → neutral "couldn't load" tile (never a broken-image icon).
+      box.querySelectorAll('img[data-orderr]').forEach((img) => img.addEventListener('error', () => {
+        const el2 = document.createElement('span'); el2.className = 'dnft-err'; el2.title = 'Preview didn’t load — click to open';
+        el2.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4.3 1.8 19a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg><small>Couldn’t load</small>';
+        if (img.parentNode) img.parentNode.replaceChild(el2, img);
+      }, { once: true }));
       // Image stamp failed: auto-retry once (slow/transient upstream), then a neutral "couldn't load"
       // placeholder — never mislabel a broken image as an HTML stamp.
       box.querySelectorAll('img[data-stamperr]').forEach((img) => {
@@ -1837,6 +1910,339 @@
     $('#nftClose').onclick = closeModal;
   }
 
+  // Ordinal inscription detail — read-only (inscription transfer isn't built in Wonder yet). HTML/SVG
+  // inscriptions render in the same opaque-origin sandboxed iframe the proxy enforces, never inline.
+  // Rare-sat rarity colouring (ordinal theory: common → mythic, plus named satributes like block9/pizza).
+  const SAT_RARITY_COLOR = { common: '#8a8594', uncommon: '#39d98a', rare: '#3aa0ff', epic: '#b06cff', legendary: '#ffb020', mythic: '#ff4d6d' };
+  function satributeChip(s) {
+    const label = esc(String(s.name || s.value || '').replace(/_/g, ' '));
+    const col = SAT_RARITY_COLOR[String(s.rarity || s.name || '').toLowerCase()] || '#b06cff';
+    return `<span class="sat-chip" style="display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid ${col};color:${col};margin:2px 4px 0 0">${label}</span>`;
+  }
+  async function ordDetailModal(n, acc) {
+    const ex = `https://ordinals.com/inscription/${encodeURIComponent(n.id)}`;
+    const isHtml = n.mime && /html|javascript|text\//i.test(n.mime);
+    const art = isHtml
+      ? `<iframe class="stampd-art" sandbox="allow-scripts" scrolling="no" loading="lazy" style="width:100%;min-height:240px;border:0;border-radius:10px;background:#000" src="${esc(n.img)}"></iframe>`
+      : (n.img ? `<img class="stampd-art" loading="lazy" src="${esc(n.img)}" alt="${esc(n.title || 'Inscription')}"/>` : '<div class="fine" style="text-align:center;padding:30px">No preview available.</div>');
+    const ro = acctKind === 'watch';
+    modal(`<h3 class="m-title">Ordinal ${esc(n.title || '')}</h3>
+      <div class="stampd">
+        ${art}
+        <div class="m-row" data-copy="${esc(n.id)}" title="Copy inscription id"><span class="k">Inscription</span><span class="vmono">${esc(shortA(n.id))}</span></div>
+        ${n.mime ? `<div class="m-row"><span class="k">Type</span><span class="v">${esc(n.mime)}</span></div>` : ''}
+        <div id="ordSat"><div class="fine" style="margin-top:4px">Checking sat rarity…</div></div>
+        <div class="m-actions" style="margin-top:8px">
+          ${ro ? '' : '<button class="m-act" id="ordSend">Send</button>'}
+          <a class="m-act" href="${esc(ex)}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center;line-height:1.6">ordinals.com ↗</a>
+        </div>
+        ${ro ? '<p class="fine" style="margin-top:8px">Watch-only — unlock to send.</p>' : ''}
+      </div>`);
+    const c = $('#wmodalCard'); const cpy = c.querySelector('[data-copy]'); if (cpy) cpy.onclick = () => copy(cpy.dataset.copy);
+    const sb = $('#ordSend'); if (sb) sb.onclick = () => inscriptionSendFlow(n, acc);
+    // Rare-sat / satributes (best-effort; one call per detail view).
+    try {
+      const d = await fetch('api/ord/inscription/' + encodeURIComponent(n.id)).then((r) => r.json());
+      const box = $('#ordSat'); if (!box) return;
+      const chips = (d.satributes || []).map(satributeChip).join('');
+      box.innerHTML = (d.sat != null ? `<div class="m-row"><span class="k">Sat</span><span class="vmono">${esc(String(d.sat))}</span></div>` : '')
+        + (chips ? `<div class="m-row" style="align-items:flex-start"><span class="k">Rarity</span><span style="flex:1">${chips}</span></div>` : (d.sat != null ? '<div class="fine" style="margin-top:4px">Common sat (no special rarity).</div>' : '<div class="fine" style="margin-top:4px">Sat rarity unavailable.</div>'));
+    } catch (_) { const box = $('#ordSat'); if (box) box.innerHTML = ''; }
+  }
+
+  // ── Ordinal inscription transfer ───────────────────────────────────────────────────────────
+  async function inscriptionSendFlow(n, acc) {
+    const from = activeAddr(acc, 'btc'), type = curBtcType();
+    modal(`<h3 class="m-title">Send ${esc(n.title || 'inscription')}</h3><p class="fine">Locating the inscription UTXO…</p>`);
+    let iu, feesRaw, cc;
+    try { [iu, feesRaw, cc] = await Promise.all([
+      fetch(`api/btc/${from}/inscription-utxo?id=${encodeURIComponent(n.id)}`).then((r) => r.json()),
+      fetch('api/btc/fees').then((r) => r.json()).catch(() => ({})),
+      fetch(`api/btc/${from}/coincontrol`).then((r) => r.json()).catch(() => ({ utxos: [] })),
+    ]); } catch (_) { modal(`<h3 class="m-title">Send inscription</h3><div class="statusline err">Couldn't load data. Try again.</div>`); return; }
+    const insUtxo = iu && iu.utxo;
+    if (!insUtxo) { modal(`<h3 class="m-title">Send inscription</h3><div class="statusline err">Couldn't find this inscription's UTXO on your address.</div>`); return; }
+    const insKey = insUtxo.txid + ':' + insUtxo.vout;
+    const feeUtxos = (cc.utxos || []).filter((u) => u.category === 'spendable' && !u.frozen && !u.timelocked
+      && (u.txid + ':' + u.vout) !== insKey && !(window.WWAttachHold && window.WWAttachHold.has(u.txid + ':' + u.vout)))
+      .map((u) => ({ txid: u.txid, vout: u.vout, value: u.value }));
+    const fees = window.WWFee ? window.WWFee.stagger(feesRaw, ['fastestFee', 'halfHourFee', 'hourFee', 'economyFee']) : feesRaw;
+    let feeRate = fees.halfHourFee || 6;
+    if (!feeUtxos.length) { modal(`<h3 class="m-title">Send inscription</h3><div class="statusline err">You need some spendable BTC on this address to pay the network fee (the inscription's own sats are preserved for the recipient).</div>`); return; }
+    modal(`<h3 class="m-title">Send ${esc(n.title || 'inscription')}</h3>
+      <div class="m-row"><span class="k">Inscription</span><span class="vmono">${esc(shortA(n.id))}</span></div>
+      <div class="m-row"><span class="k">Postage</span><span class="vmono">${insUtxo.value.toLocaleString()} sats → recipient</span></div>
+      <input id="isTo" class="m-in" placeholder="Recipient address" spellcheck="false" style="margin-top:8px"/>
+      ${feeRowHtml(fees, 'is')}
+      <div id="isErr" class="statusline err" hidden style="margin-top:8px"></div>
+      <div class="wbtns"><button class="ghost" id="isClose">Cancel</button><button class="primary" id="isGo">Preview</button></div>`);
+    const c = $('#wmodalCard'), err = $('#isErr');
+    c.querySelectorAll('.feeopt').forEach((b) => (b.onclick = () => { c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); b.classList.add('on'); feeRate = Number(b.dataset.r); $('#isFee').value = ''; }));
+    $('#isFee').oninput = (e) => { const r = Number(e.target.value); if (r > 0) { feeRate = r; c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); } };
+    $('#isClose').onclick = closeModal;
+    $('#isGo').onclick = () => {
+      err.hidden = true;
+      const to = $('#isTo').value.trim();
+      if (!to) { err.hidden = false; err.textContent = 'Enter a recipient address.'; return; }
+      let res; try {
+        res = C.inscriptionSend({ account: acc ? acc.account : 0, importedId: acctKind === 'imported' ? impId : null, type, network: NET(), inscriptionUtxo: insUtxo, feeInputs: feeUtxos, recipient: to, feeRate });
+      } catch (e2) { err.hidden = false; err.textContent = String(e2.message || e2).replace(/_/g, ' '); return; }
+      const rateShown = res.vsize ? (res.fee / res.vsize).toFixed(1) : feeRate;
+      modal(`<h3 class="m-title">Confirm — send inscription</h3>
+        <div class="m-row"><span class="k">Inscription</span><span class="vmono">${esc(shortA(n.id))}</span></div>
+        <div class="m-row"><span class="k">To</span><span class="vmono">${esc(shortA(to))}</span></div>
+        <div class="m-row"><span class="k">Postage</span><span class="vmono">${res.inscriptionValue.toLocaleString()} sats</span></div>
+        <div class="m-row"><span class="k">Network fee</span><span class="vmono">${res.fee.toLocaleString()} sats · ${rateShown} s/vB</span></div>
+        <p class="fine" style="margin-top:8px">⚠️ On-chain and irreversible. The inscription's sats go entirely to the recipient; the fee comes only from your other coins.</p>
+        <div id="bcErr" class="statusline err" hidden></div>
+        <div class="wbtns"><button class="ghost" id="bcBack">Back</button><button class="primary" id="bcGo">Broadcast</button></div>`);
+      $('#bcBack').onclick = () => inscriptionSendFlow(n, acc);
+      $('#bcGo').onclick = async () => {
+        $('#bcGo').disabled = true; $('#bcGo').textContent = 'Broadcasting…';
+        try { const txid = await runeBroadcast(res, null, from); closeModal(); modal(`<h3 class="m-title">Sent ✓</h3><div class="m-row" data-copy="${esc(txid)}" title="Copy"><span class="k">Txid</span><span class="vmono">${esc(shortA(txid))}</span></div><div class="wbtns"><button class="primary" id="okb">Done</button></div>`); $('#okb').onclick = () => { closeModal(); DASH_ASSETS = null; loadDashAssets(acc); }; const cp = $('#wmodalCard').querySelector('[data-copy]'); if (cp) cp.onclick = () => copy(cp.dataset.copy); }
+        catch (e3) { const be = $('#bcErr'); be.hidden = false; be.textContent = String(e3.message || e3); $('#bcGo').disabled = false; $('#bcGo').textContent = 'Broadcast'; }
+      };
+    };
+  }
+
+  // ── BRC-20 transfer + BATL (Phase A: EXISTING transfer inscriptions = transferrable_balance) ──
+  // Sending/locking BRC-20 = moving a `transfer` inscription UTXO (same offset-safe inscription engine).
+  // Inscribing a NEW transfer inscription from `available` balance is Phase B (not built yet).
+  async function brc20Flow(n, acc, mode) {
+    const tick = n.tick || n.name, lock = mode === 'lock';
+    const from = activeAddr(acc, 'btc'), type = curBtcType();
+    if (lock && type !== 'taproot') { modal(`<h3 class="m-title">⛓ Time-lock ${esc(tick)}</h3><p class="fine">BATL locks are owned by a Taproot key — switch this account to its <b>Taproot</b> address to lock.</p><div class="wbtns"><button class="primary" id="x">OK</button></div>`); $('#x').onclick = closeModal; return; }
+    modal(`<h3 class="m-title">${lock ? '⛓ Time-lock' : 'Send'} ${esc(tick)}</h3><p class="fine">Loading transfer inscriptions…</p>`);
+    let tr, feesRaw, cc;
+    try { [tr, feesRaw, cc] = await Promise.all([
+      fetch(`api/btc/${from}/brc20-transferables?tick=${encodeURIComponent(tick)}`).then((r) => r.json()),
+      fetch('api/btc/fees').then((r) => r.json()).catch(() => ({})),
+      fetch(`api/btc/${from}/coincontrol`).then((r) => r.json()).catch(() => ({ utxos: [] })),
+    ]); } catch (_) { modal(`<h3 class="m-title">${esc(tick)}</h3><div class="statusline err">Couldn't load data.</div>`); return; }
+    const insList = tr.inscriptions || [];
+    if (!insList.length) { modal(`<h3 class="m-title">${lock ? 'Time-lock' : 'Send'} ${esc(tick)}</h3><p class="fine">No <b>transferable</b> ${esc(tick)} found on this address. BRC-20 <i>available</i> balance must first be inscribed as a transfer inscription — that step (inscribe) is the next phase. Amounts already in transfer inscriptions can be ${lock ? 'locked' : 'sent'} now.${tr.capped ? ` <br><br>Note: scanned your first ${tr.scanned} inscriptions — on a very large collection some transfer inscriptions may be beyond that.` : ''}</p><div class="wbtns"><button class="primary" id="x">OK</button></div>`); $('#x').onclick = closeModal; return; }
+    const insKeys = new Set(insList.map((x) => x.txid + ':' + x.vout));
+    const feeUtxos = (cc.utxos || []).filter((u) => u.category === 'spendable' && !u.frozen && !u.timelocked
+      && !insKeys.has(u.txid + ':' + u.vout) && !(window.WWAttachHold && window.WWAttachHold.has(u.txid + ':' + u.vout)))
+      .map((u) => ({ txid: u.txid, vout: u.vout, value: u.value }));
+    const fees = window.WWFee ? window.WWFee.stagger(feesRaw, ['fastestFee', 'halfHourFee', 'hourFee', 'economyFee']) : feesRaw;
+    let feeRate = fees.halfHourFee || 6, pick = 0;
+    const pickRows = insList.map((x, i) => `<label class="brc-pick" style="display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--border,#2a2436);border-radius:8px;margin-top:6px;cursor:pointer"><input type="radio" name="brcp" value="${i}" ${i === 0 ? 'checked' : ''}/><span style="flex:1">${esc(String(x.amount))} ${esc(tick)}</span><span class="vmono fine">${esc(shortA(x.inscriptionId))}</span></label>`).join('');
+    modal(`<h3 class="m-title">${lock ? '⛓ Time-lock' : 'Send'} ${esc(tick)}</h3>
+      <p class="fine">Pick a transfer inscription to ${lock ? 'lock' : 'send'} (each is a fixed amount):</p>
+      ${pickRows}
+      ${lock ? '<input id="brBlocks" class="m-in" type="number" min="1" max="65535" placeholder="Lock blocks (1–65535)" style="margin-top:8px"/><div id="brEta" class="fine" style="margin-top:6px"></div>'
+             : '<input id="brTo" class="m-in" placeholder="Recipient address" spellcheck="false" style="margin-top:8px"/>'}
+      ${feeRowHtml(fees, 'br')}
+      <div id="brErr" class="statusline err" hidden style="margin-top:8px"></div>
+      <div class="wbtns"><button class="ghost" id="brClose">Cancel</button><button class="primary" id="brGo">Preview</button></div>`);
+    const c = $('#wmodalCard'), err = $('#brErr');
+    c.querySelectorAll('input[name="brcp"]').forEach((r) => (r.onchange = () => { pick = Number(r.value); }));
+    if (lock) { const bi = $('#brBlocks'), eta = $('#brEta'); bi.oninput = () => { const b = parseInt(bi.value, 10); if (b > 0 && b <= 65535) { const m = b * 10; eta.textContent = `≈ ${m < 1440 ? (m / 60).toFixed(1) + ' h' : (m / 1440).toFixed(1) + ' d'} (~${b.toLocaleString()} blocks)`; } else eta.textContent = ''; }; }
+    c.querySelectorAll('.feeopt').forEach((b) => (b.onclick = () => { c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); b.classList.add('on'); feeRate = Number(b.dataset.r); $('#brFee').value = ''; }));
+    $('#brFee').oninput = (e) => { const r = Number(e.target.value); if (r > 0) { feeRate = r; c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); } };
+    $('#brClose').onclick = closeModal;
+    $('#brGo').onclick = () => {
+      err.hidden = true;
+      const x = insList[pick]; if (!x) { err.hidden = false; err.textContent = 'Pick an inscription.'; return; }
+      const to = lock ? null : ($('#brTo').value || '').trim();
+      const blocks = lock ? parseInt($('#brBlocks').value, 10) : null;
+      if (!lock && !to) { err.hidden = false; err.textContent = 'Enter a recipient.'; return; }
+      if (lock && !(blocks >= 1 && blocks <= 65535)) { err.hidden = false; err.textContent = 'Lock blocks 1–65535.'; return; }
+      if (!feeUtxos.length) { err.hidden = false; err.textContent = 'Need spendable BTC on this address for the fee.'; return; }
+      let res; try {
+        res = C.inscriptionSend({ account: acc ? acc.account : 0, importedId: acctKind === 'imported' ? impId : null, type, network: NET(),
+          inscriptionUtxo: { txid: x.txid, vout: x.vout, value: x.value }, feeInputs: feeUtxos, recipient: to, lockBlocks: blocks, feeRate });
+      } catch (e2) { err.hidden = false; err.textContent = String(e2.message || e2).replace(/_/g, ' '); return; }
+      const rateShown = res.vsize ? (res.fee / res.vsize).toFixed(1) : feeRate;
+      modal(`<h3 class="m-title">Confirm — ${lock ? 'lock' : 'send'} ${esc(tick)}</h3>
+        <div class="m-row"><span class="k">Amount</span><span class="vmono">${esc(String(x.amount))} ${esc(tick)}</span></div>
+        <div class="m-row"><span class="k">${lock ? 'Lock address' : 'To'}</span><span class="vmono">${esc(shortA(res.recipient))}</span></div>
+        ${lock ? `<div class="m-row"><span class="k">For</span><span class="v">${blocks.toLocaleString()} blocks</span></div>` : ''}
+        <div class="m-row"><span class="k">Network fee</span><span class="vmono">${res.fee.toLocaleString()} sats · ${rateShown} s/vB</span></div>
+        <p class="fine" style="margin-top:8px">${lock ? '<b>⚠️ No early unlock — ever.</b> ' : '⚠️ '}On-chain and irreversible once broadcast.</p>
+        <div id="bcErr" class="statusline err" hidden></div>
+        <div class="wbtns"><button class="ghost" id="bcBack">Back</button><button class="primary" id="bcGo">${lock ? 'Lock it' : 'Broadcast'}</button></div>`);
+      $('#bcBack').onclick = () => brc20Flow(n, acc, mode);
+      $('#bcGo').onclick = async () => {
+        $('#bcGo').disabled = true; $('#bcGo').textContent = 'Broadcasting…';
+        try { const txid = await runeBroadcast(res, null, from); closeModal(); modal(`<h3 class="m-title">${lock ? 'Time-locked' : 'Sent'} ✓</h3><div class="m-row" data-copy="${esc(txid)}" title="Copy"><span class="k">Txid</span><span class="vmono">${esc(shortA(txid))}</span></div><div class="wbtns"><button class="primary" id="okb">Done</button></div>`); $('#okb').onclick = () => { closeModal(); DASH_ASSETS = null; loadDashAssets(acc); }; const cp = $('#wmodalCard').querySelector('[data-copy]'); if (cp) cp.onclick = () => copy(cp.dataset.copy); }
+        catch (e3) { const be = $('#bcErr'); be.hidden = false; be.textContent = String(e3.message || e3); $('#bcGo').disabled = false; $('#bcGo').textContent = lock ? 'Lock it' : 'Broadcast'; }
+      };
+    };
+  }
+
+  // ── Runes / BRC-20 detail — the two BATL-compatible fungibles. Detail page carries Send + Time-lock. ──
+  // The UI + forms are live; broadcasting is gated until the tx engine (Runestone encoder / Taproot CSV
+  // script-path) ships behind golden vectors + testnet validation — a mis-encoded transfer/lock is
+  // irreversible (burned rune / stranded asset), so it does NOT broadcast on mainnet yet.
+  function batlAssetDetailModal(n, acc) {
+    const isRune = n.kind === 'rune';
+    const label = isRune ? 'Rune' : 'BRC-20';
+    const name = esc(n.name || n.tick || '');
+    const ro = acctKind === 'watch';
+    const extra = (!isRune && n.transferrable != null) ? `<div class="m-row"><span class="k">Transferable</span><span class="vmono">${esc(mask(String(n.transferrable)))}</span></div>` : '';
+    modal(`<h3 class="m-title">${name}</h3>
+      <div class="stampd">
+        <div class="m-row"><span class="k">Type</span><span class="v">${label}${isRune && n.symbol ? ' · ' + esc(n.symbol) : ''}</span></div>
+        <div class="m-row"><span class="k">Balance</span><span class="vmono">${esc(mask(String(n.amount != null ? n.amount : '')))}</span></div>
+        ${extra}
+        <div class="m-actions">
+          <button class="m-act" data-b="send"${ro ? ' disabled' : ''}>Send</button>
+          <button class="m-act" data-b="lock"${ro ? ' disabled' : ''}>⛓ Time-lock</button>
+        </div>
+        ${ro ? '<p class="fine" style="margin-top:8px">Watch-only — unlock this wallet to send or time-lock.</p>'
+             : '<p class="fine" style="margin-top:8px">BATL-compatible asset. Time-lock emits a UniScan-visible marker any BATL tool can recover.</p>'}
+      </div>`);
+    const c = $('#wmodalCard');
+    const sb = c.querySelector('[data-b="send"]'); if (sb && !ro) sb.onclick = () => batlSendFlow(n, acc);
+    const lb = c.querySelector('[data-b="lock"]'); if (lb && !ro) lb.onclick = () => batlLockFlow(n, acc);
+  }
+
+  // BigInt-safe base-unit ↔ display conversion (runes carry `decimals`).
+  function fmtUnits(base, dec) { base = BigInt(base); dec = Number(dec) || 0; if (!dec) return base.toLocaleString('en-US'); const s = base.toString().padStart(dec + 1, '0'); const w = s.slice(0, -dec).replace(/\B(?=(\d{3})+(?!\d))/g, ','); const f = s.slice(-dec).replace(/0+$/, ''); return f ? `${w}.${f}` : w; }
+  function parseUnits(str, dec) { dec = Number(dec) || 0; const [w, f = ''] = String(str).trim().replace(/,/g, '').split('.'); if (!/^\d*$/.test(w) || !/^\d*$/.test(f)) throw new Error('bad amount'); const frac = (f + '0'.repeat(dec)).slice(0, dec); return (BigInt(w || '0') * (10n ** BigInt(dec)) + BigInt(frac || '0')).toString(); }
+  // Gather a rune's inputs + the wallet's SAFE fee UTXOs (coin-control `spendable` only — never an
+  // asset-bearing / frozen / timelocked / attach-held output), plus current fee presets. Same selection
+  // guards every other Wonder send uses, so a rune move can't accidentally spend another asset as fee.
+  async function runeContext(from, runeName) {
+    const [ru, feesRaw, cc] = await Promise.all([
+      fetch(`api/btc/${from}/rune-utxos?name=${encodeURIComponent(runeName)}`).then((r) => r.json()),
+      fetch('api/btc/fees').then((r) => r.json()).catch(() => ({})),
+      fetch(`api/btc/${from}/coincontrol`).then((r) => r.json()).catch(() => ({ utxos: [] })),
+    ]);
+    const runeKeys = new Set((ru.utxos || []).map((u) => u.txid + ':' + u.vout));
+    const feeUtxos = (cc.utxos || []).filter((u) => u.category === 'spendable' && !u.frozen && !u.timelocked
+      && !runeKeys.has(u.txid + ':' + u.vout) && !(window.WWAttachHold && window.WWAttachHold.has(u.txid + ':' + u.vout)))
+      .map((u) => ({ txid: u.txid, vout: u.vout, value: u.value }));
+    const fees = window.WWFee ? window.WWFee.stagger(feesRaw, ['fastestFee', 'halfHourFee', 'hourFee', 'economyFee']) : feesRaw;
+    return { ru, feeUtxos, fees };
+  }
+  function feeRowHtml(fees, idp) {
+    const opts = [['fastestFee', 'Fast'], ['halfHourFee', 'Med'], ['hourFee', 'Econ']].filter(([k]) => fees[k]);
+    return `<div class="feerow" style="display:flex;gap:6px;margin-top:8px">${opts.map(([k, l], i) => `<button class="feeopt${i === 1 ? ' on' : ''}" data-r="${fees[k]}">${l} ${fees[k]}</button>`).join('')}<input id="${idp}Fee" class="m-in" style="flex:1;margin:0" placeholder="s/vB" inputmode="decimal"/></div>`;
+  }
+  async function runeBroadcast(res, pendName, from) {
+    const b = await fetch('api/btc/broadcast', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ txhex: res.txhex }) }).then((x) => x.json());
+    if (!b.ok) throw new Error(b.detail || b.error || 'broadcast_rejected');
+    try { if (window.WWPending && pendName) window.WWPending.record(from, pendName, 0); } catch (_) {}
+    return b.txid;
+  }
+
+  // ── Rune transfer ────────────────────────────────────────────────────────────────────────
+  async function batlSendFlow(n, acc) {
+    if (n.kind === 'brc20') return brc20Flow(n, acc, 'send');
+    if (n.kind !== 'rune') { modal(`<h3 class="m-title">Send ${esc(n.tick || n.name)}</h3><p class="fine">Not supported for this asset.</p>`); return; }
+    const from = activeAddr(acc, 'btc'), type = curBtcType();
+    modal(`<h3 class="m-title">Send ${esc(n.name)}</h3><p class="fine">Loading rune UTXOs…</p>`);
+    let ctx; try { ctx = await runeContext(from, n.name); } catch (_) { modal(`<h3 class="m-title">Send ${esc(n.name)}</h3><div class="statusline err">Couldn't load rune data. Try again.</div>`); return; }
+    const { ru, feeUtxos, fees } = ctx;
+    if (!ru.rune || !ru.rune.id || !(ru.utxos && ru.utxos.length)) { modal(`<h3 class="m-title">Send ${esc(n.name)}</h3><div class="statusline err">No spendable ${esc(n.name)} UTXOs on this address.</div>`); return; }
+    const dec = ru.rune.decimals || 0;
+    const heldBase = ru.utxos.reduce((a, u) => a + BigInt(u.runeAmount), 0n);
+    let feeRate = fees.halfHourFee || 6;
+    modal(`<h3 class="m-title">Send ${esc(ru.rune.formattedName || n.name)}</h3>
+      <div class="m-row"><span class="k">Balance</span><span class="vmono">${esc(fmtUnits(heldBase, dec))}${ru.rune.symbol ? ' ' + esc(ru.rune.symbol) : ''}</span></div>
+      <input id="bsTo" class="m-in" placeholder="Recipient address" spellcheck="false" style="margin-top:8px"/>
+      <input id="bsAmt" class="m-in" placeholder="Amount" inputmode="decimal" style="margin-top:8px"/>
+      <button class="mini" id="bsMax" style="margin-top:6px">Max</button>
+      ${feeRowHtml(fees, 'bs')}
+      <div id="bsErr" class="statusline err" hidden style="margin-top:8px"></div>
+      <div class="wbtns"><button class="ghost" id="bsClose">Cancel</button><button class="primary" id="bsGo">Preview</button></div>`);
+    const c = $('#wmodalCard'), err = $('#bsErr');
+    $('#bsMax').onclick = () => { $('#bsAmt').value = fmtUnits(heldBase, dec).replace(/,/g, ''); };
+    c.querySelectorAll('.feeopt').forEach((b) => (b.onclick = () => { c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); b.classList.add('on'); feeRate = Number(b.dataset.r); $('#bsFee').value = ''; }));
+    $('#bsFee').oninput = (e) => { const r = Number(e.target.value); if (r > 0) { feeRate = r; c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); } };
+    $('#bsClose').onclick = closeModal;
+    $('#bsGo').onclick = () => {
+      err.hidden = true;
+      const to = $('#bsTo').value.trim(); let moveBase;
+      try { moveBase = parseUnits($('#bsAmt').value, dec); } catch (_) { err.hidden = false; err.textContent = 'Invalid amount.'; return; }
+      if (!to) { err.hidden = false; err.textContent = 'Enter a recipient address.'; return; }
+      if (BigInt(moveBase) <= 0n || BigInt(moveBase) > heldBase) { err.hidden = false; err.textContent = 'Amount exceeds your balance.'; return; }
+      let res; try {
+        res = C.runeSend({ account: acc ? acc.account : 0, importedId: acctKind === 'imported' ? impId : null, type, network: NET(),
+          runeId: ru.rune.id, runeInputs: ru.utxos, feeInputs: feeUtxos, moveAmount: moveBase, recipient: to, feeRate });
+      } catch (e2) { err.hidden = false; err.textContent = String(e2.message || e2).replace(/_/g, ' '); return; }
+      const rateShown = res.vsize ? (res.fee / res.vsize).toFixed(1) : feeRate;
+      modal(`<h3 class="m-title">Confirm — send ${esc(ru.rune.formattedName || n.name)}</h3>
+        <div class="m-row"><span class="k">Amount</span><span class="vmono">${esc(fmtUnits(moveBase, dec))}${ru.rune.symbol ? ' ' + esc(ru.rune.symbol) : ''}</span></div>
+        <div class="m-row"><span class="k">To</span><span class="vmono">${esc(shortA(to))}</span></div>
+        ${BigInt(res.runeChange) > 0n ? `<div class="m-row"><span class="k">Rune change</span><span class="vmono">${esc(fmtUnits(res.runeChange, dec))} → you</span></div>` : ''}
+        <div class="m-row"><span class="k">Network fee</span><span class="vmono">${res.fee.toLocaleString()} sats · ${rateShown} s/vB</span></div>
+        <div class="m-row"><span class="k">Tx size</span><span class="v">${res.vsize} vB</span></div>
+        <p class="fine" style="margin-top:8px">⚠️ On-chain and irreversible once broadcast.</p>
+        <div id="bcErr" class="statusline err" hidden></div>
+        <div class="wbtns"><button class="ghost" id="bcBack">Back</button><button class="primary" id="bcGo">Broadcast</button></div>`);
+      $('#bcBack').onclick = () => batlSendFlow(n, acc);
+      $('#bcGo').onclick = async () => {
+        $('#bcGo').disabled = true; $('#bcGo').textContent = 'Broadcasting…';
+        try { const txid = await runeBroadcast(res, n.name, from); closeModal(); modal(`<h3 class="m-title">Sent ✓</h3><div class="m-row" data-copy="${esc(txid)}" title="Copy"><span class="k">Txid</span><span class="vmono">${esc(shortA(txid))}</span></div><div class="wbtns"><button class="primary" id="okb">Done</button></div>`); $('#okb').onclick = () => { closeModal(); DASH_ASSETS = null; loadDashAssets(acc); }; const cp = $('#wmodalCard').querySelector('[data-copy]'); if (cp) cp.onclick = () => copy(cp.dataset.copy); }
+        catch (e3) { const be = $('#bcErr'); be.hidden = false; be.textContent = String(e3.message || e3); $('#bcGo').disabled = false; $('#bcGo').textContent = 'Broadcast'; }
+      };
+    };
+  }
+
+  // ── Rune BATL time-lock ──────────────────────────────────────────────────────────────────
+  async function batlLockFlow(n, acc) {
+    if (n.kind === 'brc20') return brc20Flow(n, acc, 'lock');
+    if (n.kind !== 'rune') { modal(`<h3 class="m-title">⛓ Time-lock ${esc(n.tick || n.name)}</h3><p class="fine">Not supported for this asset.</p>`); return; }
+    const type = curBtcType();
+    if (type !== 'taproot') { modal(`<h3 class="m-title">⛓ Time-lock ${esc(n.name)}</h3><p class="fine">BATL locks are owned by a Taproot key. Switch this account to its <b>Taproot</b> address (the chip by the account name) to time-lock a rune.</p><div class="wbtns"><button class="primary" id="x">OK</button></div>`); $('#x').onclick = closeModal; return; }
+    const from = activeAddr(acc, 'btc');
+    modal(`<h3 class="m-title">⛓ Time-lock ${esc(n.name)}</h3><p class="fine">Loading…</p>`);
+    let ctx; try { ctx = await runeContext(from, n.name); } catch (_) { modal(`<h3 class="m-title">⛓ Time-lock ${esc(n.name)}</h3><div class="statusline err">Couldn't load rune data.</div>`); return; }
+    const { ru, feeUtxos, fees } = ctx;
+    if (!ru.rune || !ru.rune.id || !(ru.utxos && ru.utxos.length)) { modal(`<h3 class="m-title">⛓ Time-lock ${esc(n.name)}</h3><div class="statusline err">No spendable ${esc(n.name)} UTXOs here.</div>`); return; }
+    const dec = ru.rune.decimals || 0;
+    const heldBase = ru.utxos.reduce((a, u) => a + BigInt(u.runeAmount), 0n);
+    let feeRate = fees.halfHourFee || 6;
+    modal(`<h3 class="m-title">⛓ Time-lock ${esc(ru.rune.formattedName || n.name)}</h3>
+      <p class="fine">BATL relative time-lock. The rune moves to a Taproot CSV address, spendable again only after N blocks — <b>no early unlock, ever</b>. UniScan-visible; recoverable from your seed.</p>
+      <div class="m-row"><span class="k">Balance</span><span class="vmono">${esc(fmtUnits(heldBase, dec))}${ru.rune.symbol ? ' ' + esc(ru.rune.symbol) : ''}</span></div>
+      <input id="blAmt" class="m-in" placeholder="Amount to lock" inputmode="decimal" style="margin-top:8px"/>
+      <button class="mini" id="blMax" style="margin-top:6px">Max</button>
+      <input id="blBlocks" class="m-in" type="number" min="1" max="65535" placeholder="Lock blocks (1–65535)" style="margin-top:8px"/>
+      <div id="blEta" class="fine" style="margin-top:6px"></div>
+      ${feeRowHtml(fees, 'bl')}
+      <div id="blErr" class="statusline err" hidden style="margin-top:8px"></div>
+      <div class="wbtns"><button class="ghost" id="blClose">Cancel</button><button class="primary" id="blGo">Preview</button></div>`);
+    const c = $('#wmodalCard'), err = $('#blErr'), bi = $('#blBlocks'), eta = $('#blEta');
+    $('#blMax').onclick = () => { $('#blAmt').value = fmtUnits(heldBase, dec).replace(/,/g, ''); };
+    bi.oninput = () => { const b = parseInt(bi.value, 10); if (b > 0 && b <= 65535) { const mins = b * 10; eta.textContent = `≈ ${mins < 1440 ? (mins / 60).toFixed(1) + ' hours' : (mins / 1440).toFixed(1) + ' days'} spendable again (~${b.toLocaleString()} blocks from confirmation)`; } else eta.textContent = ''; };
+    c.querySelectorAll('.feeopt').forEach((b) => (b.onclick = () => { c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); b.classList.add('on'); feeRate = Number(b.dataset.r); $('#blFee').value = ''; }));
+    $('#blFee').oninput = (e) => { const r = Number(e.target.value); if (r > 0) { feeRate = r; c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); } };
+    $('#blClose').onclick = closeModal;
+    $('#blGo').onclick = () => {
+      err.hidden = true;
+      const blocks = parseInt(bi.value, 10); let moveBase;
+      try { moveBase = parseUnits($('#blAmt').value, dec); } catch (_) { err.hidden = false; err.textContent = 'Invalid amount.'; return; }
+      if (!(blocks >= 1 && blocks <= 65535)) { err.hidden = false; err.textContent = 'Lock blocks must be 1–65535.'; return; }
+      if (BigInt(moveBase) <= 0n || BigInt(moveBase) > heldBase) { err.hidden = false; err.textContent = 'Amount exceeds your balance.'; return; }
+      let res; try {
+        res = C.batlLock({ account: acc ? acc.account : 0, importedId: acctKind === 'imported' ? impId : null, type, network: NET(),
+          runeId: ru.rune.id, runeInputs: ru.utxos, feeInputs: feeUtxos, moveAmount: moveBase, blocks, feeRate });
+      } catch (e2) { err.hidden = false; err.textContent = String(e2.message || e2).replace(/_/g, ' '); return; }
+      const rateShown = res.vsize ? (res.fee / res.vsize).toFixed(1) : feeRate;
+      const mins = blocks * 10;
+      modal(`<h3 class="m-title">Confirm time-lock</h3>
+        <div class="m-row"><span class="k">Locking</span><span class="vmono">${esc(fmtUnits(moveBase, dec))} ${esc(ru.rune.symbol || n.name)}</span></div>
+        <div class="m-row"><span class="k">For</span><span class="v">${blocks.toLocaleString()} blocks (≈ ${mins < 1440 ? (mins / 60).toFixed(1) + ' h' : (mins / 1440).toFixed(1) + ' d'})</span></div>
+        <div class="m-row" data-copy="${esc(res.destAddress)}" title="Copy lock address"><span class="k">Lock address</span><span class="vmono">${esc(shortA(res.destAddress))}</span></div>
+        <div class="m-row"><span class="k">Network fee</span><span class="vmono">${res.fee.toLocaleString()} sats · ${rateShown} s/vB</span></div>
+        <p class="fine" style="margin-top:8px"><b>⚠️ No early unlock — ever.</b> These runes are frozen on-chain until the lock matures. Reclaim needs only your seed.</p>
+        <div id="bcErr" class="statusline err" hidden></div>
+        <div class="wbtns"><button class="ghost" id="bcBack">Back</button><button class="primary" id="bcGo">Lock it</button></div>`);
+      const cpl = $('#wmodalCard').querySelector('[data-copy]'); if (cpl) cpl.onclick = () => copy(cpl.dataset.copy);
+      $('#bcBack').onclick = () => batlLockFlow(n, acc);
+      $('#bcGo').onclick = async () => {
+        $('#bcGo').disabled = true; $('#bcGo').textContent = 'Broadcasting…';
+        try { const txid = await runeBroadcast(res, n.name, from); closeModal(); modal(`<h3 class="m-title">Time-locked ✓</h3><div class="m-row" data-copy="${esc(txid)}" title="Copy"><span class="k">Txid</span><span class="vmono">${esc(shortA(txid))}</span></div><p class="fine">Spendable again in ~${blocks.toLocaleString()} blocks.</p><div class="wbtns"><button class="primary" id="okb">Done</button></div>`); $('#okb').onclick = () => { closeModal(); DASH_ASSETS = null; loadDashAssets(acc); }; const cp2 = $('#wmodalCard').querySelector('[data-copy]'); if (cp2) cp2.onclick = () => copy(cp2.dataset.copy); }
+        catch (e3) { const be = $('#bcErr'); be.hidden = false; be.textContent = String(e3.message || e3); $('#bcGo').disabled = false; $('#bcGo').textContent = 'Lock it'; }
+      };
+    };
+  }
+
   // NFT transfer — ERC-721/1155 via the EVM prepare→sign→broadcast path; regular SPL NFT via sendSpl.
   const _p32 = (a) => String(a).toLowerCase().replace(/^0x/, '').padStart(64, '0');
   const _h32 = (v) => BigInt(v).toString(16).padStart(64, '0');
@@ -2025,30 +2431,41 @@
   function dashAdvancedMenu(acc) {
     modal(`<h3 class="m-title">Advanced</h3>
       <div class="adv-menu">
+        <div class="adv-sec">Addresses</div>
         <button class="adv-opt" data-adv="addresses"><b>All addresses</b><span>Every derived address for this account</span></button>
+        <button class="adv-opt" data-adv="custom"><b>Custom derivation path</b><span>Derive an address at a specific path</span></button>
         <button class="adv-opt" data-adv="sign"><b>Sign message</b><span>Prove ownership of an address</span></button>
         <button class="adv-opt" data-adv="hw"><b>Hardware wallet</b><span>Connect a Ledger / signing device</span></button>
-        <button class="adv-opt" data-adv="custom"><b>Custom derivation path</b><span>Derive an address at a specific path</span></button>
-        <button class="adv-opt" data-adv="theme"><b>Appearance</b><span>Dark or light wallet skin</span></button>
+        <div class="adv-sec">Security &amp; keys</div>
+        <button class="adv-opt danger" data-adv="backup"><b>Backup &amp; Restore</b><span>Full encrypted wallet backup — seed + settings in one file. Guard it like your seed.</span></button>
+        <button class="adv-opt danger" data-adv="secrets2"><b>Reveal secrets ›</b><span>Recovery phrase or raw private keys</span></button>
         <button class="adv-opt" data-adv="autolock"><b>Auto-lock &amp; stay signed in</b><span>Keep the wallet unlocked across refreshes; set an idle timer</span></button>
-        <button class="adv-opt" data-adv="backup"><b>Backup &amp; Restore</b><span>Full encrypted wallet backup — seed + settings in one file. Guard it like your seed.</span></button>
-        <button class="adv-opt danger" data-adv="reveal"><b>Reveal seed phrase</b><span>Show your 12/24-word recovery phrase</span></button>
-        <button class="adv-opt danger" data-adv="secrets"><b>Export private keys</b><span>Export raw keys for this account</span></button>
       </div>
       <div class="wbtns"><button class="ghost" id="advClose">Close</button></div>`);
     $('#advClose').onclick = closeModal;
     $('#wmodalCard').querySelectorAll('[data-adv]').forEach((b) => (b.onclick = () => {
-      const a = b.dataset.adv; closeModal();
+      const a = b.dataset.adv;
+      if (a === 'secrets2') { advRevealSecretsT(acc); return; }
+      closeModal();
       if (a === 'addresses') allAddressesView(acc);
       else if (a === 'sign') flowSignMessage();
       else if (a === 'hw') window.HardwareWallet && window.HardwareWallet.connectFlow();
-      else if (a === 'theme') themeMenu();
       else if (a === 'autolock') autoLockMenu();
       else if (a === 'backup') { if (window.WonderBackup) window.WonderBackup.open(); }
       else if (a === 'custom') customPath();
-      else if (a === 'reveal') gatedRevealSeed();
-      else if (a === 'secrets') gatedSecrets(curAccount);
     }));
+  }
+  // Reveal secrets — seed phrase + private-key export behind one guarded door.
+  function advRevealSecretsT(acc) {
+    modal(`<h3 class="m-title">Reveal secrets</h3>
+      <p class="fine">These expose raw key material for this account. Anyone who sees them can take your funds — only reveal them somewhere private.</p>
+      <div class="adv-menu">
+        <button class="adv-opt danger" data-rs="reveal"><b>Reveal seed phrase</b><span>Show your 12/24-word recovery phrase</span></button>
+        <button class="adv-opt danger" data-rs="secrets"><b>Export private keys</b><span>Export raw keys for this account</span></button>
+      </div>
+      <div class="wbtns"><button class="ghost" id="rsBack">Back</button></div>`);
+    $('#rsBack').onclick = () => dashAdvancedMenu(acc);
+    $('#wmodalCard').querySelectorAll('[data-rs]').forEach((b) => (b.onclick = () => { closeModal(); if (b.dataset.rs === 'reveal') gatedRevealSeed(); else gatedSecrets(curAccount); }));
   }
   function autoLockMenu() {
     const cur = idleSetting();

@@ -23,6 +23,9 @@ const eth = require('./sources/ethereum');
 const sol = require('./sources/solana');
 const prices = require('./sources/prices');
 const scan = require('./sources/scan');
+const ord = require('./sources/ordinals');
+const ordiscan = require('./sources/ordiscan');
+const unisat = require('./sources/unisat');
 const activity = require('./sources/activity');
 const emblem = require('./sources/emblem');
 const netctx = require('./sources/netctx');
@@ -452,6 +455,80 @@ app.get('/api/btc/:address/assets', wrap(async (req, res) => {
     .filter((o) => o.asset && !/^A\d+$/.test(o.asset) && !held.has(o.asset))
     .map((o) => ({ asset: o.asset, name: o.name || o.asset, quantity: 0, qtyNormalized: '0', divisible: !!o.divisible, locked: !!o.locked, owned: true, utxo: null }));
   res.json({ address, counterparty: counterparty.concat(issued), stamps: st.stamps, src20: st.src20 });
+}));
+
+// Ordinals + Runes holdings (lazy enrichment for the dashboard's Ordinals/Runes tabs). Heavier than
+// /assets (per-UTXO ord scan, capped) so it's a SEPARATE call the client fires after the fast tabs render.
+app.get('/api/btc/:address/ord', limitProxy, wrap(async (req, res) => {
+  const address = String(req.params.address);
+  if (!okBtc(address)) { const e = new Error('invalid'); e.status = 400; throw e; }
+  // Prefer Ordiscan (one address-level call per kind → inscriptions + runes + BRC-20, no Cloudflare,
+  // no per-UTXO scan). Fall back to the ordinals.com /output scan if no key is configured.
+  if (ordiscan.enabled()) {
+    try { return res.json({ ...(await ordiscan.getHoldings(address)), source: 'ordiscan' }); }
+    catch (_) { /* fall through to the ord scan */ }
+  }
+  const data = await btc.getAddress(address).catch(() => ({ utxos: [] }));
+  res.json({ ...(await ord.getHoldings(data.utxos || [])), brc20: [], source: 'ordinals.com' });
+}));
+
+// Rune-UTXO resolution for Send / BATL time-lock — which UTXOs carry a given rune + the rune's id/decimals.
+app.get('/api/btc/:address/rune-utxos', limitProxy, wrap(async (req, res) => {
+  const address = String(req.params.address);
+  if (!okBtc(address)) { const e = new Error('invalid'); e.status = 400; throw e; }
+  const name = String(req.query.name || '').trim();
+  if (!name) { const e = new Error('rune_name_required'); e.status = 400; throw e; }
+  if (!ordiscan.enabled()) return res.status(503).json({ error: 'no_rune_provider' });
+  res.json(await ordiscan.getRuneUtxos(address, name));
+}));
+
+// Inscription-UTXO resolution for an offset-safe ordinal transfer: which UTXO holds the inscription.
+app.get('/api/btc/:address/inscription-utxo', limitProxy, wrap(async (req, res) => {
+  const address = String(req.params.address);
+  if (!okBtc(address)) { const e = new Error('invalid'); e.status = 400; throw e; }
+  const id = String(req.query.id || '');
+  if (!/^[0-9a-f]{64}i\d+$/i.test(id)) { const e = new Error('bad_id'); e.status = 400; throw e; }
+  if (!ordiscan.enabled()) return res.status(503).json({ error: 'no_rune_provider' });
+  res.json({ utxo: await ordiscan.getInscriptionUtxo(address, id) });
+}));
+
+// Inscription detail (satributes + sat number) for the rare-sat display in the Ordinal detail view.
+app.get('/api/ord/inscription/:id', limitProxy, wrap(async (req, res) => {
+  const id = String(req.params.id);
+  if (!/^[0-9a-f]{64}i\d+$/i.test(id)) { const e = new Error('bad_id'); e.status = 400; throw e; }
+  if (!ordiscan.enabled()) return res.status(503).json({ error: 'no_rune_provider' });
+  res.json(await ordiscan.getInscription(id) || {});
+}));
+
+// BRC-20 transfer inscriptions held for a tick (Phase A: send/lock existing transfer inscriptions).
+app.get('/api/btc/:address/brc20-transferables', limitProxy, wrap(async (req, res) => {
+  const address = String(req.params.address);
+  if (!okBtc(address)) { const e = new Error('invalid'); e.status = 400; throw e; }
+  const tick = String(req.query.tick || '');
+  if (!tick) { const e = new Error('tick_required'); e.status = 400; throw e; }
+  if (!ordiscan.enabled()) return res.status(503).json({ error: 'no_rune_provider' });
+  // UniSat authoritatively lists the transfer inscriptions for the tick (one call); resolve each to its
+  // current UTXO + value via the Ordiscan /utxos map. Fall back to the Ordiscan detail-scan with no key.
+  if (unisat.enabled()) {
+    try {
+      const [list, map] = await Promise.all([unisat.brc20Transferable(address, tick), ordiscan.inscriptionUtxoMap(address)]);
+      const inscriptions = list.map((x) => {
+        const u = map.get(x.inscriptionId);
+        if (!u) return null;
+        return { inscriptionId: x.inscriptionId, amount: x.amount, txid: u.txid, vout: u.vout, value: u.value };
+      }).filter(Boolean);
+      return res.json({ tick, inscriptions, source: 'unisat' });
+    } catch (_) { /* fall back to ordiscan scan */ }
+  }
+  res.json(await ordiscan.getBrc20Transferables(address, tick));
+}));
+
+// Inscription content proxy — reuses the stamp pipeline (SSRF-pinned, size-capped, HTML sandboxed in an
+// opaque-origin iframe) so an HTML/SVG/JS inscription can never execute against the wallet origin.
+app.get('/api/ord/content/:id', limitMedia, wrap(async (req, res) => {
+  const id = String(req.params.id);
+  if (!/^[0-9a-f]{64}i\d+$/i.test(id)) { const e = new Error('bad_id'); e.status = 400; throw e; }
+  await safeFetchStamp(`${ord.BASE}/content/${id}`, res);
 }));
 
 // Unified activity / transaction history (Counterparty + BTC + SRC-20, classified, with confirm state).

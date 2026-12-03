@@ -152,17 +152,21 @@
     return `<div class="cp-srcline" title="Source address — change the type in the account window"><span class="cp-srck">Source</span><span class="cp-src" id="cpSrcAddr">${esc(FROM)}${lbl ? ` · ${esc(lbl)}` : ''}</span></div>`;
   }
   // Sign a composed CP PSBT for the current source type — fetch prev-txs when legacy.
-  async function cpSign(c) {
+  async function cpSign(c, extra) {
     // Fail-closed universal verification (WW-C02 + the WW-C01 fail-open decode): re-decode the composed
     // tx and re-check outputs / recipient / fee / SIGHASH, AND re-validate every input against FRESH
     // coin-control before signing. Counterparty Core chose the inputs, so a frozen / asset-bearing /
     // unknown outpoint must never be signed just because it's ours. Detach legitimately spends its one
     // asset UTXO (carried on LAST_PARAMS.__detachUtxo) — that outpoint, and only it, is allowed.
+    // `extra.allowInputs` (bulk attach/detach only) additionally whitelists the wallet's OWN freshly-
+    // created BTC change outpoints from earlier txs in the same batch, so a chained burst can spend
+    // still-unconfirmed change. These are pure-BTC change to the source — NEVER an asset output.
     if (window.WonderVerify) {
       const allowed = [];
       Object.values(LAST_PARAMS || {}).forEach((v) => { if (typeof v === 'string' && RE_BTC_ADDR.test(String(v).trim())) allowed.push(String(v).trim()); });
       const vsize = (c.signed_tx_estimated_size && c.signed_tx_estimated_size.vsize) || 0;
-      const intent = { from: FROM, allowed, dests: intendedDests(), allowInputs: (LAST_PARAMS && LAST_PARAMS.__detachUtxo) ? [String(LAST_PARAMS.__detachUtxo)] : [] };
+      const chainAllow = (extra && Array.isArray(extra.allowInputs)) ? extra.allowInputs.map(String) : [];
+      const intent = { from: FROM, allowed, dests: intendedDests(), allowInputs: ((LAST_PARAMS && LAST_PARAMS.__detachUtxo) ? [String(LAST_PARAMS.__detachUtxo)] : []).concat(chainAllow) };
       if (vsize && CP_FEERATE) intent.feeMaxSats = Math.ceil(CP_FEERATE * vsize * 2.5);
       await window.WonderVerify.verify(c, intent); // throws on ANY failure → nothing signed
     } else {
@@ -553,6 +557,16 @@
   }
 
   // Sign a composed CP PSBT locally and broadcast (same audited engine as everything else).
+  // A fresh `attach` creates a new asset UTXO the Counterparty indexer hasn't seen yet — record its
+  // outpoint so no send/consolidation can grab (and burn) it during the pre-index window (WWAttachHold).
+  function recordAttachHold(c, txid, txhex) {
+    try {
+      if (!c || c.name !== 'attach' || !txid || !window.WWAttachHold) return;
+      const outs = C.decodeTxOutputs(txhex || c.psbt);
+      const vout = outs.findIndex((o) => !o.opReturn && o.address === FROM && Number(o.value) === Number(c.btc_out));
+      if (vout >= 0) window.WWAttachHold.add(FROM, txid + ':' + vout);
+    } catch (_) {}
+  }
   async function signBroadcast(c, statusEl, label, onDone) {
     statusEl.hidden = false; statusEl.className = 'statusline load';
     try {
@@ -575,6 +589,7 @@
           id = typeof txid === 'string' ? txid : (txid && (txid.txid || txid.result)) || String(txid);
         }
         try { if (LAST_DEBIT && window.WWPending && id) window.WWPending.add(FROM, LAST_DEBIT.asset, LAST_DEBIT.amount, id); } catch (_) {}
+        recordAttachHold(c, id, signed && signed.txhex);
         statusEl.className = 'statusline load';
         statusEl.innerHTML = `${label || 'Broadcast'} ✓ — <a href="https://mempool.space/tx/${encodeURIComponent(id)}" target="_blank" rel="noopener" style="color:var(--gold2)">${esc(String(id).slice(0, 18))}…</a> · Counterparty confirms separately.`;
         if (onDone) onDone(); return;
@@ -584,11 +599,112 @@
       const r = await fetch('api/btc/broadcast', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ txhex: signed.txhex }) }).then((x) => x.json());
       if (r.error) throw new Error(r.detail || r.error);
       try { if (LAST_DEBIT && window.WWPending && r.txid) window.WWPending.add(FROM, LAST_DEBIT.asset, LAST_DEBIT.amount, r.txid); } catch (_) {}
+      recordAttachHold(c, r.txid, signed.txhex);
       statusEl.className = 'statusline load';
       statusEl.innerHTML = `${label || 'Broadcast'} ✓ — <a href="https://mempool.space/tx/${encodeURIComponent(r.txid)}" target="_blank" rel="noopener" style="color:var(--gold2)">${esc(String(r.txid).slice(0, 18))}…</a> · Counterparty confirms separately.`;
       if (onDone) onDone();
     } catch (err) { statusEl.className = 'statusline err'; statusEl.textContent = 'Failed: ' + (/reject|cancel|4001|denied/i.test(err.message || '') ? 'you declined in ' + (EXT && EXT.name || 'your wallet') : (err.message || 'sign/broadcast error')); }
   }
+
+  // ── Bulk attach / detach — the batch executor ───────────────────────────────
+  // Binding N assets is N transactions (attach carries one asset). This runs that burst as ONE gesture
+  // for the local/Ledger wallet: compose → verify → sign → broadcast → chain, per item, fail-closed.
+  // It reuses the audited cpSign path unchanged; WWBatch (public/batch.js) holds the pure chain state.
+  //   • exclude_utxos = every attach output so far → CP never funds a later tx from a fresh asset UTXO.
+  //   • allowInputs   = every self-created BTC change so far → the verifier permits chaining unconfirmed
+  //                     change, but NEVER an asset output. Full verification still runs on every tx.
+
+  // Locate the new asset dust output and the pure-BTC change output of a just-signed tx (both to source).
+  function outpointsOf(c, txid, txhex) {
+    let attach = null, change = null;
+    try {
+      const outs = C.decodeTxOutputs(txhex || c.psbt);
+      outs.forEach((o, i) => {
+        if (o.opReturn || o.address !== FROM) return;
+        if (attach == null && Number(o.value) === Number(c.btc_out)) attach = txid + ':' + i;       // the 546-sat asset UTXO
+        else if (change == null && Number(o.value) === Number(c.btc_change)) change = txid + ':' + i; // BTC change → funds the next tx
+      });
+    } catch (_) {}
+    return { attach, change };
+  }
+
+  // Run a bulk ATTACH. list = [{ asset, quantity, label? }] with quantity already scaled to base units.
+  // onProgress(i, phase, item, info) — phase ∈ compose|sign|broadcast|done|error|capped|stopped.
+  async function runAttachBatch(list, onProgress, control) {
+    const report = { kind: 'attach', total: list.length, done: 0, results: [], stopped: false, capped: false };
+    if (EXT) throw new Error('Bulk attach runs on the local/hardware wallet only — a connected wallet signs each tx individually.');
+    const sess = window.WWBatch.create({ address: FROM, kind: 'attach', items: list });
+    const emit = (i, phase, item, info) => { try { onProgress && onProgress(i, phase, item, info); } catch (_) {} };
+    for (let i = 0; i < list.length; i++) {
+      if ((control && control.stopped) || sess.isStopped) { report.stopped = true; emit(i, 'stopped', list[i]); break; }
+      if (sess.atCap()) { report.capped = true; emit(i, 'capped', list[i]); break; }
+      const item = list[i];
+      try {
+        emit(i, 'compose', item);
+        const params = { asset: item.asset, quantity: item.quantity };
+        if (CP_FEERATE) params.sat_per_vbyte = CP_FEERATE;
+        const excl = sess.excludeUtxos();
+        if (excl.length) params.exclude_utxos = excl.join(',');
+        const c = await fetch('api/cp/compose/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: FROM, params }) }).then((r) => r.json());
+        if (c.error) throw new Error(c.detail || c.error);
+        LAST_PARAMS = params; LAST_DEBIT = null;
+        emit(i, 'sign', item);
+        const signed = await cpSign(c, { allowInputs: sess.chainChange() });
+        emit(i, 'broadcast', item);
+        const r = await fetch('api/btc/broadcast', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ txhex: signed.txhex }) }).then((x) => x.json());
+        if (r.error) throw new Error(r.detail || r.error);
+        const { attach, change } = outpointsOf(c, r.txid, signed.txhex);
+        try { if (attach && window.WWAttachHold) window.WWAttachHold.add(FROM, attach); } catch (_) {}
+        sess.record({ txid: r.txid, attachOutpoint: attach, changeOutpoint: change });
+        report.done++; report.results.push({ i, asset: item.asset, ok: true, txid: r.txid });
+        emit(i, 'done', item, r.txid);
+      } catch (err) {
+        const msg = (err && err.message) || 'attach failed';
+        report.results.push({ i, asset: item.asset, ok: false, error: msg });
+        report.error = msg; report.failedAt = i;
+        emit(i, 'error', item, msg);
+        break; // fail-closed: stop the burst; already-broadcast txs stand on their own, nothing orphaned
+      }
+    }
+    return report;
+  }
+
+  // Run a bulk DETACH. utxos = [{ utxo, label? }]. Each detach spends its own asset UTXO (allowed) plus
+  // BTC funding; the chain funds later detaches from earlier detach change.
+  async function runDetachBatch(utxos, onProgress, control) {
+    const report = { kind: 'detach', total: utxos.length, done: 0, results: [], stopped: false, capped: false };
+    if (EXT) throw new Error('Bulk detach runs on the local/hardware wallet only — a connected wallet signs each tx individually.');
+    const sess = window.WWBatch.create({ address: FROM, kind: 'detach', items: utxos });
+    const emit = (i, phase, item, info) => { try { onProgress && onProgress(i, phase, item, info); } catch (_) {} };
+    for (let i = 0; i < utxos.length; i++) {
+      if ((control && control.stopped) || sess.isStopped) { report.stopped = true; emit(i, 'stopped', utxos[i]); break; }
+      if (sess.atCap()) { report.capped = true; emit(i, 'capped', utxos[i]); break; }
+      const item = utxos[i], utxo = item.utxo || item;
+      try {
+        emit(i, 'compose', item);
+        const c = await fetch('api/cp/detach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ utxo, destination: FROM, sat_per_vbyte: CP_FEERATE }) }).then((r) => r.json());
+        if (c.error) throw new Error(c.detail || c.error);
+        LAST_PARAMS = { __detachUtxo: utxo }; LAST_DEBIT = null; // this exact asset UTXO is the allowed input
+        emit(i, 'sign', item);
+        const signed = await cpSign(c, { allowInputs: sess.chainChange() });
+        emit(i, 'broadcast', item);
+        const r = await fetch('api/btc/broadcast', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ txhex: signed.txhex }) }).then((x) => x.json());
+        if (r.error) throw new Error(r.detail || r.error);
+        const { change } = outpointsOf(c, r.txid, signed.txhex);
+        sess.record({ txid: r.txid, attachOutpoint: null, changeOutpoint: change });
+        report.done++; report.results.push({ i, utxo, ok: true, txid: r.txid });
+        emit(i, 'done', item, r.txid);
+      } catch (err) {
+        const msg = (err && err.message) || 'detach failed';
+        report.results.push({ i, utxo, ok: false, error: msg });
+        report.error = msg; report.failedAt = i;
+        emit(i, 'error', item, msg);
+        break;
+      }
+    }
+    return report;
+  }
+
   // Generic confirm screen (used by the panels): fee grid + Export PSBT + Sign & broadcast.
   function confirmScreen(title, c, extra, label, backFn) {
     modal(`<button class="m-close-x" id="cXclose" title="Close" aria-label="Close">✕</button><h3 class="m-title" style="padding-right:34px">${esc(title)}</h3>${feeGrid(c, extra)}
@@ -820,11 +936,13 @@
   function adShell(tab) {
     modal(`<div class="cc-head"><div><h3 class="m-title" style="margin:0">Attach / Detach</h3>
       <div class="cp-addr">Bind Counterparty assets to a specific UTXO, or release them back · ${esc(FROM)}</div></div><button class="m-close-x" id="adX" title="Close" aria-label="Close">✕</button></div>
-      <div class="cp-filters" style="margin:6px 0 12px"><button class="ccf ${tab === 'attach' ? 'on' : ''}" data-ad="attach">Attach to UTXO</button><button class="ccf ${tab === 'detach' ? 'on' : ''}" data-ad="detach">Detach to address</button></div>
+      <div class="cp-filters" style="margin:6px 0 12px"><button class="ccf ${tab === 'attach' ? 'on' : ''}" data-ad="attach">Attach to UTXO</button>${window.WWBatch ? `<button class="ccf ${tab === 'bulkAttach' ? 'on' : ''}" data-ad="bulkAttach">Bulk bind</button>` : ''}<button class="ccf ${tab === 'detach' ? 'on' : ''}" data-ad="detach">Detach to address</button>${window.WWBatch ? `<button class="ccf ${tab === 'bulkDetach' ? 'on' : ''}" data-ad="bulkDetach">Bulk release</button>` : ''}</div>
       <div id="adBody"></div>`, true);
     $('#adX').onclick = close;
     $('#cpCard').querySelectorAll('[data-ad]').forEach((b) => (b.onclick = () => adShell(b.dataset.ad)));
-    tab === 'detach' ? adDetach() : adAttach();
+    const route = { detach: adDetach };
+    if (window.WWBatch) { route.bulkAttach = adBulkAttach; route.bulkDetach = adBulkDetach; }
+    (route[tab] || adAttach)();
   }
   async function adAttach() {
     await loadCpFees();
@@ -867,6 +985,212 @@
       confirmScreen(`Confirm · attach ${esc(asset)}`, c, `<div><span class="k">Attaching</span><span class="v" style="font-size:13px">${esc(qty)} ${esc(asset)} to a UTXO</span></div>`, 'Attach broadcast', () => adShell('attach'));
     } catch (err) { s.className = 'statusline err'; s.textContent = err.message === 'insufficient funds' ? 'Insufficient balance (asset or BTC for the fee).' : (err.message || 'Compose failed.'); }
   }
+
+  // ── Bulk bind (attach many assets, one gesture) ─────────────────────────────
+  const EST_ATTACH_VB = 180; // rough attach vsize (1 segwit in · OP_RETURN + 546 dust + change) for the up-front estimate
+  const DUST_ATTACH = 546;   // Counterparty default attach output value
+  const bulkSelected = () => Array.from($('#cpCard').querySelectorAll('.bchk')).filter((c) => c.checked).map((c) => Number(c.dataset.i));
+  async function adBulkAttach() {
+    await loadCpFees();
+    if (EXT) { $('#adBody').innerHTML = '<div class="fine">Bulk binding runs on the Wonder local or hardware wallet. A connected wallet (UniSat/OKX) has to approve every transaction separately, so open Wonder directly to bind a batch in one gesture.</div>'; return; }
+    $('#adBody').innerHTML = '<div class="statusline load">Loading your Counterparty holdings…</div>';
+    try {
+      const { holdings } = await fetch(`api/cp/holdings/${FROM}`).then((r) => r.json());
+      WALLET_ASSETS = holdings || [];
+      if (!WALLET_ASSETS.length) { $('#adBody').innerHTML = '<div class="fine">No Counterparty assets on this address to bind.</div>'; return; }
+      $('#adBody').innerHTML = `
+        <div class="fine" style="margin-bottom:8px">Pick assets to bind and set how much of each to bind — each moves onto its <b>own</b> new UTXO so it can be listed as an atomic PSBT sale. This is <b>one transaction per asset</b>: on this local wallet you approve <b>once</b> and Wonder signs &amp; broadcasts the whole batch. A hardware wallet asks for one confirmation per asset.</div>
+        <div id="bulkList" class="bulk-list">${WALLET_ASSETS.map((h, i) => `
+          <div class="bulk-row"><label class="bulk-pick"><input type="checkbox" class="bchk" data-i="${i}"/>
+            <span class="bulk-asset">${esc(h.name && h.name !== h.asset ? h.name : h.asset)}<span class="fine"> · held ${esc(h.qty)}</span></span></label>
+            <input class="m-in bqty" data-i="${i}" type="number" step="any" min="0" max="${esc(h.qty)}" value="${esc(h.qty)}" title="Quantity to bind (editable — max ${esc(h.qty)})"/></div>`).join('')}</div>
+        ${cpFeeRowHtml()}
+        <div id="bulkSummary" class="bulk-summary fine">Select assets to bind.</div>
+        <div id="adBulkStatus" class="statusline" hidden></div>
+        <div class="wbtns"><button class="ghost" id="bulkBack">Back</button><button class="primary" id="bulkReview" disabled>Review · bind 0</button></div>`;
+      wireCpFee();
+      const recompute = () => {
+        const sel = bulkSelected();
+        const feePer = Math.ceil((CP_FEERATE || 6) * EST_ATTACH_VB);
+        const totalFee = sel.length * feePer, totalDust = sel.length * DUST_ATTACH, total = totalFee + totalDust;
+        const btn = $('#bulkReview'); btn.disabled = sel.length === 0; btn.textContent = `Review · bind ${sel.length}`;
+        const over = sel.length > window.WWBatch.MEMPOOL_CAP;
+        $('#bulkSummary').innerHTML = sel.length
+          ? `${sel.length} asset${sel.length > 1 ? 's' : ''} · ${sel.length} transaction${sel.length > 1 ? 's' : ''} · est. total <b>${SATS(total)}</b>${usdTag(total)} <span class="fine">(≈ ${SATS(totalDust)} dust + ${SATS(totalFee)} fees; exact fee shown per&nbsp;tx)</span>${over ? `<br><span class="bulk-warn">⚠ Over ${window.WWBatch.MEMPOOL_CAP} in one burst hits Bitcoin's unconfirmed-chain limit — Wonder binds the first ${window.WWBatch.MEMPOOL_CAP}, then you continue after a confirmation.</span>` : ''}`
+          : 'Select assets to bind.';
+      };
+      $('#cpCard').querySelectorAll('.bchk').forEach((c) => (c.onchange = recompute));
+      // Quantity is always editable; typing a positive amount auto-selects that asset (and clearing it deselects).
+      $('#cpCard').querySelectorAll('.bqty').forEach((q) => (q.oninput = () => {
+        const cb = $(`.bchk[data-i="${q.dataset.i}"]`);
+        if (cb) cb.checked = parseFloat(q.value) > 0;
+        recompute();
+      }));
+      $('#cpCard').querySelectorAll('.feeopt').forEach((b) => { const prev = b.onclick; b.onclick = (e) => { if (prev) prev(e); recompute(); }; });
+      const fc = $('#cpFeeCustom'); if (fc) { const prev = fc.oninput; fc.oninput = (e) => { if (prev) prev(e); recompute(); }; }
+      $('#bulkBack').onclick = () => (BACK_FN ? goBack() : renderHub());
+      $('#bulkReview').onclick = adBulkAttachReview;
+      recompute();
+    } catch (_) { $('#adBody').innerHTML = '<div class="statusline err">Could not load holdings.</div>'; }
+  }
+  async function adBulkAttachReview() {
+    const s = $('#adBulkStatus'); s.hidden = false; s.className = 'statusline load'; s.textContent = 'Checking balance…';
+    try {
+      const sel = bulkSelected();
+      if (!sel.length) throw new Error('Select at least one asset.');
+      // Build the plan: scale each quantity, validate against held balance.
+      const list = [];
+      for (const i of sel) {
+        const h = WALLET_ASSETS[i];
+        const qv = $(`.bqty[data-i="${i}"]`);
+        const qty = (qv && qv.value.trim()) || h.qty;
+        if (parseFloat(qty) <= 0) throw new Error(`Enter a quantity for ${h.name || h.asset}.`);
+        if (parseFloat(qty) > parseFloat(h.qty)) throw new Error(`You only hold ${h.qty} ${h.name || h.asset}.`);
+        list.push({ i, asset: h.asset, name: h.name && h.name !== h.asset ? h.name : h.asset, qtyLabel: String(qty), quantity: scale(qty, h.divisible) });
+      }
+      // Safety: confirm the address can actually cover N × (dust + est fee) in spendable BTC before signing anything.
+      const cc = await fetch(`api/btc/${FROM}/coincontrol`).then((r) => r.json());
+      const spendable = (cc.utxos || []).filter((u) => u.category === 'spendable' && !u.frozen && !u.timelocked).reduce((a, u) => a + u.value, 0);
+      const feePer = Math.ceil((CP_FEERATE || 6) * EST_ATTACH_VB), total = list.length * (DUST_ATTACH + feePer);
+      if (spendable < total) throw new Error(`This address has ~${SATS(spendable)} spendable, but binding ${list.length} needs ~${SATS(total)}. Add BTC or select fewer.`);
+      bulkAttachConfirm(list, total, feePer);
+    } catch (err) { s.className = 'statusline err'; s.textContent = err.message || 'Could not prepare the batch.'; }
+  }
+  function bulkAttachConfirm(list, total, feePer) {
+    modal(`<button class="m-close-x" id="bXclose" title="Close" aria-label="Close">✕</button><h3 class="m-title" style="padding-right:34px">Bind ${list.length} asset${list.length > 1 ? 's' : ''}</h3>
+      <div class="fine" style="margin:4px 0 10px"><b>${list.length} transaction${list.length > 1 ? 's' : ''}</b>, one per asset. On this local wallet you approve once; on a hardware wallet you'll confirm each on the device. Any failure stops the batch — earlier binds stand, nothing is left half-done.</div>
+      <div class="bulk-plan">${list.map((x) => `<div class="bulk-prow"><span class="bulk-asset">${esc(x.name)} <span class="fine">· ${esc(x.qtyLabel)}</span></span><span class="pstat fine" id="pstat-${x.i}">queued</span></div>`).join('')}</div>
+      <div class="m-grid" style="margin-top:8px"><div><span class="k">Est. total</span><span class="v">${SATS(total)}${usdTag(total)}</span></div><div><span class="k">Per tx</span><span class="v">${DUST_ATTACH} dust + ~${SATS(feePer)}</span></div></div>
+      <div id="bulkRunStatus" class="statusline" hidden></div>
+      <div class="wbtns" id="bulkRunBtns"><button class="ghost" id="bulkRunBack">Back</button><button class="primary" id="bulkRunGo">Approve &amp; Bind ${list.length}</button></div>`, true);
+    $('#bXclose').onclick = close;
+    $('#bulkRunBack').onclick = () => adShell('bulkAttach');
+    $('#bulkRunGo').onclick = () => runBulkAttach(list);
+  }
+  async function runBulkAttach(list) {
+    const st = $('#bulkRunStatus'), btns = $('#bulkRunBtns');
+    $('#bulkRunGo').disabled = true; $('#bulkRunBack').disabled = true;
+    st.hidden = false; st.className = 'statusline load'; st.textContent = 'Binding… approve on your device if prompted.';
+    const control = { stopped: false };
+    const stopBtn = document.createElement('button'); stopBtn.className = 'ghost'; stopBtn.id = 'bulkStop'; stopBtn.textContent = 'Stop after current';
+    stopBtn.onclick = () => { control.stopped = true; stopBtn.disabled = true; stopBtn.textContent = 'Stopping…'; };
+    btns.appendChild(stopBtn);
+    const onProgress = (i, phase, item, info) => {
+      const el = $(`#pstat-${item.i}`); if (!el) return;
+      if (phase === 'compose') el.textContent = 'composing…';
+      else if (phase === 'sign') el.textContent = 'signing…';
+      else if (phase === 'broadcast') el.textContent = 'broadcasting…';
+      else if (phase === 'done') el.innerHTML = `✓ <a href="https://mempool.space/tx/${encodeURIComponent(info)}" target="_blank" rel="noopener" style="color:var(--gold2)">${esc(String(info).slice(0, 10))}…</a>`;
+      else if (phase === 'error') el.innerHTML = `<span class="bulk-err">failed: ${esc(info)}</span>`;
+      else if (phase === 'stopped' || phase === 'capped') el.textContent = 'not started';
+    };
+    let report;
+    try { report = await window.CpActions.runAttachBatch(list, onProgress, control); }
+    catch (err) { st.className = 'statusline err'; st.textContent = err.message || 'Batch failed to start.'; $('#bulkRunBack').disabled = false; if (stopBtn.parentNode) stopBtn.remove(); return; }
+    if (stopBtn.parentNode) stopBtn.remove();
+    const done = report.done, total = report.total;
+    if (report.error) { st.className = 'statusline err'; st.textContent = `Bound ${done} of ${total}, then stopped: ${report.error}. Earlier binds are on-chain; fix the issue and bind the rest.`; }
+    else if (report.stopped) { st.className = 'statusline'; st.textContent = `Stopped — bound ${done} of ${total}. The rest weren't started.`; }
+    else if (report.capped) { st.className = 'statusline'; st.textContent = `Bound ${done} (Bitcoin's ${window.WWBatch.MEMPOOL_CAP}-tx unconfirmed limit). Wait for a confirmation, then bind the remaining ${total - done}.`; }
+    else { st.className = 'statusline load'; st.innerHTML = `✓ Bound all ${done} — each is on its own UTXO, ready to list.`; }
+    $('#bulkRunBack').disabled = false; $('#bulkRunBack').textContent = 'Done';
+    $('#bulkRunBack').onclick = () => adShell('bulkAttach');
+  }
+  // ── Bulk release (detach many assets back to the address, one gesture) ──────
+  const EST_DETACH_VB = 200; // asset UTXO + BTC funding in, change out
+  let ATTACHED = null;
+  async function adBulkDetach() {
+    await loadCpFees();
+    if (EXT) { $('#adBody').innerHTML = '<div class="fine">Bulk release runs on the Wonder local or hardware wallet. A connected wallet approves each transaction separately, so open Wonder directly to release a batch in one gesture.</div>'; return; }
+    $('#adBody').innerHTML = '<div class="statusline load">Scanning your UTXOs for attached assets…</div>';
+    try {
+      const { attached } = await fetch(`api/cp/attached/${FROM}`).then((r) => r.json());
+      ATTACHED = attached || [];
+      if (!ATTACHED.length) { $('#adBody').innerHTML = '<div class="fine">No assets are currently attached to your UTXOs. Bound assets show up here, ready to release back to your address balance.</div>'; return; }
+      $('#adBody').innerHTML = `
+        <div class="fine" style="margin-bottom:8px">Pick the bound assets to release — each detach <b>spends</b> its UTXO and returns the asset to your address balance. This is <b>one transaction per UTXO</b>: approve once here (a hardware wallet confirms each). Detaching pays a miner fee; the ~${DUST_ATTACH} sats on each UTXO go toward it, and it needs a little spare BTC on this address to cover the rest.</div>
+        <div id="bulkList" class="bulk-list">${ATTACHED.map((a, i) => `
+          <label class="bulk-row"><input type="checkbox" class="bchk" data-i="${i}"/>
+            <span class="bulk-asset">${esc(a.asset_longname || a.asset)} <span class="fine">· ${esc(String(a.quantity_normalized))} · ${esc(String(a.utxo).slice(0, 14))}…</span></span></label>`).join('')}</div>
+        ${cpFeeRowHtml()}
+        <div id="bulkSummary" class="bulk-summary fine">Select assets to release.</div>
+        <div id="adBulkStatus" class="statusline" hidden></div>
+        <div class="wbtns"><button class="ghost" id="bulkBack">Back</button><button class="primary" id="bulkReview" disabled>Review · release 0</button></div>`;
+      wireCpFee();
+      const recompute = () => {
+        const sel = bulkSelected();
+        const feePer = Math.ceil((CP_FEERATE || 6) * EST_DETACH_VB);
+        const totalFee = sel.length * feePer, sparePer = Math.max(0, feePer - DUST_ATTACH), needSpare = sel.length * sparePer;
+        const btn = $('#bulkReview'); btn.disabled = sel.length === 0; btn.textContent = `Review · release ${sel.length}`;
+        const over = sel.length > window.WWBatch.MEMPOOL_CAP;
+        $('#bulkSummary').innerHTML = sel.length
+          ? `${sel.length} asset${sel.length > 1 ? 's' : ''} · ${sel.length} transaction${sel.length > 1 ? 's' : ''} · est. fees <b>${SATS(totalFee)}</b>${usdTag(totalFee)} <span class="fine">(needs ≈ ${SATS(needSpare)} spare BTC beyond the bound dust; exact fee shown per&nbsp;tx)</span>${over ? `<br><span class="bulk-warn">⚠ Over ${window.WWBatch.MEMPOOL_CAP} in one burst hits Bitcoin's unconfirmed-chain limit — Wonder releases the first ${window.WWBatch.MEMPOOL_CAP}, then continue after a confirmation.</span>` : ''}`
+          : 'Select assets to release.';
+      };
+      $('#cpCard').querySelectorAll('.bchk').forEach((c) => (c.onchange = recompute));
+      $('#cpCard').querySelectorAll('.feeopt').forEach((b) => { const prev = b.onclick; b.onclick = (e) => { if (prev) prev(e); recompute(); }; });
+      const fc = $('#cpFeeCustom'); if (fc) { const prev = fc.oninput; fc.oninput = (e) => { if (prev) prev(e); recompute(); }; }
+      $('#bulkBack').onclick = () => (BACK_FN ? goBack() : renderHub());
+      $('#bulkReview').onclick = adBulkDetachReview;
+      recompute();
+    } catch (_) { $('#adBody').innerHTML = '<div class="statusline err">Could not scan for attached assets.</div>'; }
+  }
+  async function adBulkDetachReview() {
+    const s = $('#adBulkStatus'); s.hidden = false; s.className = 'statusline load'; s.textContent = 'Checking balance…';
+    try {
+      const sel = bulkSelected();
+      if (!sel.length) throw new Error('Select at least one asset to release.');
+      const list = sel.map((i) => ({ i, utxo: ATTACHED[i].utxo, name: ATTACHED[i].asset_longname || ATTACHED[i].asset, qtyLabel: String(ATTACHED[i].quantity_normalized) }));
+      const feePer = Math.ceil((CP_FEERATE || 6) * EST_DETACH_VB);
+      const needSpare = list.length * Math.max(0, feePer - DUST_ATTACH);
+      // Confirm the address has spare BTC (beyond the bound dust) to cover the detach fees before signing.
+      const cc = await fetch(`api/btc/${FROM}/coincontrol`).then((r) => r.json());
+      const spendable = (cc.utxos || []).filter((u) => u.category === 'spendable' && !u.frozen && !u.timelocked).reduce((a, u) => a + u.value, 0);
+      if (spendable < needSpare) throw new Error(`This address has ~${SATS(spendable)} spare BTC, but releasing ${list.length} needs ≈ ${SATS(needSpare)} for miner fees. Send a little BTC here or select fewer.`);
+      bulkDetachConfirm(list, feePer);
+    } catch (err) { s.className = 'statusline err'; s.textContent = err.message || 'Could not prepare the batch.'; }
+  }
+  function bulkDetachConfirm(list, feePer) {
+    modal(`<button class="m-close-x" id="bXclose" title="Close" aria-label="Close">✕</button><h3 class="m-title" style="padding-right:34px">Release ${list.length} asset${list.length > 1 ? 's' : ''}</h3>
+      <div class="fine" style="margin:4px 0 10px"><b>${list.length} transaction${list.length > 1 ? 's' : ''}</b>, one per bound UTXO. Approve once on this local wallet; a hardware wallet confirms each. Any failure stops the batch — earlier releases stand, nothing is left half-done.</div>
+      <div class="bulk-plan">${list.map((x) => `<div class="bulk-prow"><span class="bulk-asset">${esc(x.name)} <span class="fine">· ${esc(x.qtyLabel)}</span></span><span class="pstat fine" id="pstat-${x.i}">queued</span></div>`).join('')}</div>
+      <div class="m-grid" style="margin-top:8px"><div><span class="k">Est. fee / tx</span><span class="v">~${SATS(feePer)}${usdTag(feePer)}</span></div><div><span class="k">Releases to</span><span class="v" style="font-size:12px">your address balance</span></div></div>
+      <div id="bulkRunStatus" class="statusline" hidden></div>
+      <div class="wbtns" id="bulkRunBtns"><button class="ghost" id="bulkRunBack">Back</button><button class="primary" id="bulkRunGo">Approve &amp; Release ${list.length}</button></div>`, true);
+    $('#bXclose').onclick = close;
+    $('#bulkRunBack').onclick = () => adShell('bulkDetach');
+    $('#bulkRunGo').onclick = () => runBulkDetach(list);
+  }
+  async function runBulkDetach(list) {
+    const st = $('#bulkRunStatus'), btns = $('#bulkRunBtns');
+    $('#bulkRunGo').disabled = true; $('#bulkRunBack').disabled = true;
+    st.hidden = false; st.className = 'statusline load'; st.textContent = 'Releasing… approve on your device if prompted.';
+    const control = { stopped: false };
+    const stopBtn = document.createElement('button'); stopBtn.className = 'ghost'; stopBtn.id = 'bulkStop'; stopBtn.textContent = 'Stop after current';
+    stopBtn.onclick = () => { control.stopped = true; stopBtn.disabled = true; stopBtn.textContent = 'Stopping…'; };
+    btns.appendChild(stopBtn);
+    const onProgress = (i, phase, item, info) => {
+      const el = $(`#pstat-${item.i}`); if (!el) return;
+      if (phase === 'compose') el.textContent = 'composing…';
+      else if (phase === 'sign') el.textContent = 'signing…';
+      else if (phase === 'broadcast') el.textContent = 'broadcasting…';
+      else if (phase === 'done') el.innerHTML = `✓ <a href="https://mempool.space/tx/${encodeURIComponent(info)}" target="_blank" rel="noopener" style="color:var(--gold2)">${esc(String(info).slice(0, 10))}…</a>`;
+      else if (phase === 'error') el.innerHTML = `<span class="bulk-err">failed: ${esc(info)}</span>`;
+      else if (phase === 'stopped' || phase === 'capped') el.textContent = 'not started';
+    };
+    let report;
+    try { report = await window.CpActions.runDetachBatch(list, onProgress, control); }
+    catch (err) { st.className = 'statusline err'; st.textContent = err.message || 'Batch failed to start.'; $('#bulkRunBack').disabled = false; if (stopBtn.parentNode) stopBtn.remove(); return; }
+    if (stopBtn.parentNode) stopBtn.remove();
+    const done = report.done, total = report.total;
+    if (report.error) { st.className = 'statusline err'; st.textContent = `Released ${done} of ${total}, then stopped: ${report.error}. Earlier releases are on-chain; fix the issue and release the rest.`; }
+    else if (report.stopped) { st.className = 'statusline'; st.textContent = `Stopped — released ${done} of ${total}. The rest weren't started.`; }
+    else if (report.capped) { st.className = 'statusline'; st.textContent = `Released ${done} (Bitcoin's ${window.WWBatch.MEMPOOL_CAP}-tx unconfirmed limit). Wait for a confirmation, then release the remaining ${total - done}.`; }
+    else { st.className = 'statusline load'; st.innerHTML = `✓ Released all ${done} — assets are back in your address balance.`; }
+    $('#bulkRunBack').disabled = false; $('#bulkRunBack').textContent = 'Done';
+    $('#bulkRunBack').onclick = () => adShell('bulkDetach');
+  }
+
   async function adDetach() {
     await loadCpFees();
     $('#adBody').innerHTML = '<div class="statusline load">Scanning your UTXOs for attached assets…</div>';
@@ -889,8 +1213,16 @@
 
       const c = await fetch('api/cp/detach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ utxo, destination: FROM, sat_per_vbyte: CP_FEERATE }) }).then((r) => r.json());
       if (c.error) throw new Error(c.detail || c.error);
-      confirmScreen('Confirm · detach › address', c, `<div><span class="k">From UTXO</span><span class="v" style="font-size:12px">${esc(utxo.slice(0, 18))}…</span></div>`, 'Detach broadcast', () => adShell('detach'));
-    } catch (err) { s.className = 'statusline err'; s.textContent = err.message || 'Compose failed.'; }
+      const note = '<div class="fine" style="margin-top:6px">Releases the asset back to your address balance. Detaching <b>spends</b> this UTXO and pays a miner fee (below) — the ~546 sats on it go toward the fee, and any remainder returns to you. It needs a little spare BTC on <b>this</b> address to cover the fee.</div>';
+      confirmScreen('Confirm · detach › address', c, `<div><span class="k">From UTXO</span><span class="v" style="font-size:12px">${esc(utxo.slice(0, 18))}…</span></div>${note}`, 'Detach broadcast', () => adShell('detach'));
+    } catch (err) {
+      s.className = 'statusline err';
+      const m = err.message || 'Compose failed.';
+      // The UTXO's own dust can't cover the miner fee, so detach needs spare BTC on the address.
+      s.textContent = /insufficient|no.*(input|fund)|fund|balance|dust/i.test(m)
+        ? 'This address needs a little spare BTC to cover the detach miner fee — the dust on the asset UTXO isn’t enough by itself. Send a small amount of BTC to this address, then detach again.'
+        : m;
+    }
   }
 
   // ── Connected external wallet (UniSat / OKX / Wonder) — the SAME full Counterparty toolset, but the
@@ -908,5 +1240,5 @@
   function issuanceSuiteConnected(conn) { EXT = conn; ACCOUNT = 0; FROM = conn.address; FROM_TYPE = btcTypeOf(conn.address); ISS_MODE = 'create'; OWNED = null; issShell(); }
   function attachDetachConnected(conn, prefill, onBack) { EXT = conn; BACK_FN = onBack || null; ACCOUNT = 0; FROM = conn.address; FROM_TYPE = btcTypeOf(conn.address); AD_PREFILL = prefill || null; adShell('attach'); }
 
-  window.CpActions = { open, quick, dex, dexConnected, issuanceSuite, attachDetach, openConnected, quickConnected, issuanceSuiteConnected, attachDetachConnected };
+  window.CpActions = { open, quick, dex, dexConnected, issuanceSuite, attachDetach, openConnected, quickConnected, issuanceSuiteConnected, attachDetachConnected, runAttachBatch, runDetachBatch };
 })();

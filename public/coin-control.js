@@ -43,6 +43,16 @@
   function applyMeta(data) {
     if (!data || !data.utxos) return data;
     const meta = getMeta(STATE.address), now = Date.now();
+    // Fresh-attach hold: a just-attached asset UTXO isn't indexed by Counterparty yet, so the scan
+    // would call it spendable. Drop holds the scan now reports protected (indexed), then overlay any
+    // still-held outpoint as protected so consolidation / selection never spend it pre-index.
+    try {
+      if (window.WWAttachHold) {
+        const opk = (u) => u.utxo || (u.txid + ':' + u.vout);
+        window.WWAttachHold.reconcile(STATE.address, data.utxos.filter((u) => u.category === 'protected').map(opk));
+        data.utxos.forEach((u) => { if (window.WWAttachHold.has(opk(u))) { u.category = 'protected'; u.reasons = (u.reasons || []).concat(((u.reasons || []).indexOf('attach-pending') < 0) ? ['attach-pending'] : []); } });
+      }
+    } catch (_) {}
     data.utxos.forEach((u) => {
       const m = meta[u.utxo] || {};
       u.frozen = !!m.frozen;

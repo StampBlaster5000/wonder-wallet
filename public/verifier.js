@@ -156,7 +156,8 @@
       if (allow.has(key)) continue;
       const u = byKey[key];
       let why = null;
-      if (!u) why = 'a UTXO that isn’t in this address’s current spendable set (unknown provenance)';
+      if (typeof window !== 'undefined' && window.WWAttachHold && window.WWAttachHold.has(key)) why = 'a freshly-attached asset UTXO still confirming — held to protect the asset until Counterparty indexes it';
+      else if (!u) why = 'a UTXO that isn’t in this address’s current spendable set (unknown provenance)';
       else if (u.category === 'protected') why = 'an asset-bearing UTXO (Counterparty / Stamps / Ordinal) — protected from spending';
       else if (u.category !== 'spendable') why = 'a ' + u.category + ' UTXO (never presumed safe)';
       else if (u._frozen) why = 'a UTXO you froze';
