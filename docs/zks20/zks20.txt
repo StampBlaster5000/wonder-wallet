@@ -1,0 +1,194 @@
+zks20: Private Balances for SRC-20
+Zero Knowledge Stamps — Litepaper
+December 1, 2026
+Abstract
+zks20, short forzero knowledge stamps , lets holders of SRC-20 tokens keep their balances
+and transfers private while the tokens stay SRC-20 tokens. A holder moves a tick into a
+private pool, sends it there without anyone seeing who sent what to whom, and moves it
+back out when needed. Privacy is checked by mathematics instead of trust: every private
+action carries a proof that the rules were followed, and the proof reveals nothing else. This
+paper describes the motivation, the construction (notes, commitments, nullifiers, Groth16
+proofs and encrypted deliveries), the four operations the protocol adds to SRC-20, two ways
+of carrying a message on Bitcoin together with their sizes, the privacy guarantees and their
+limits, and the trust assumptions and current status of the system.
+1 Why SRC-20 Needs Privacy
+An SRC-20 token is an entry in a public ledger that anyone can rebuild from the Bitcoin chain.
+Each transfer names its sender, its recipient and its amount, in plain text, forever.
+• Balances are public.Anyone can look up what an address holds, tick by tick.
+• Payments are linked.A transfer connects two addresses. After a few of them, an address
+belongs to a person, a shop or an exchange, and everything it ever did is known.
+• Counterparties see too much.A seller learns the buyer’s whole holding. A payer shows
+a business partner their savings with one address.
+• Large holders are watched.A big position moves the market the moment it is seen, and
+its owner becomes a target.
+Bitcoin users already accept that addresses are not names. SRC-20 goes a step further than
+Bitcoin, because the amounts and the token are readable as well. A holder who wants ordinary
+financial privacy has no tool for it today.
+2 The Idea: A Pool Inside SRC-20
+zks20 adds a private pool to the SRC-20 ledger itself. Tokens never leave SRC-20 and are never
+wrapped. The pool is one more holder in the ledger, with a reserved name that is not a Bitcoin
+address, so nobody can send from it with an ordinary transaction. Inside the pool, ownership is
+kept as private notes. Only the people who hold a note’s key know whose it is and how much it
+holds.
+The public ledger and the pool connect through shield, unshield and private mint (Figure 1).
+Everything between two notes happens inside the pool.
+zks20: Private Balances for SRC-20 Litepaper
+Address A: 1,000
+Address B: 250
+Open tick (mintable)
+Public SRC-20 ledger
+note note
+note note
+note tree + nullifiers
+Private pool
+note note
+note note
+note tree + nullifiers
+shield
+unshield
+private mint
+Figure 1: Public ledger and private pool. The two connect through three operations: shield, unshield
+and private mint. Everything between two notes happens inside the pool.
+For every tick the same sum holds at all times: the public balances plus the pool equal the
+amount ever minted,
+∑
+a ∈ addresses
+balt(a) + pool t = minted t for every tickt. (1)
+The pool cannot create tokens, because each action must prove that what goes out equals what
+comes in.
+3 Construction
+Five parts carry the design.
+• Note. A note records an amount of one tick, an owner and a random number called the
+salt. Nobody can read a note without its keys.
+• Commitment and note tree.Each note is published only as a commitment, a fingerprint
+made with the Poseidon hash, a hash function built for zero knowledge proofs. Commitments
+are added to one append-only tree with 32 levels, which holds up to232 ≈ 4.29 billion notes
+for all ticks together. The top of the tree is a single number, theroot, that stands for every
+note ever created.
+• Nullifier. Spending a note publishes its nullifier, a number only the note’s owner can
+compute. A nullifier cannot be traced back to its note, but a second spend of the same note
+produces the same nullifier and is refused. This stops double spending without revealing
+which note was spent.
+• Proof. Every private action carries a Groth16 proof of 256 bytes, a zero knowledge proof
+system with proofs small enough for Bitcoin. The proof shows that
+(i) the spent notes are in the tree under the stated root;
+(ii) the sender holds their keys;
+(iii) the nullifiers are correct;
+(iv) the new notes hold exactly as much as the old ones, with every amount inside 64 bits.
+It reveals nothing else. The wallet makes the proof in the browser in a few seconds (estimate).
+• Delivery. The recipient has to learn what they received. Each new note comes with a
+320-byte delivery, the note encrypted to the recipient’s viewing key. The proof also shows
+the delivery is correct, so nobody can send a note its owner cannot open. A wallet finds its
+notes by trying to open each delivery.
+2
+zks20: Private Balances for SRC-20 Litepaper
+Keys. An owner has two keys. Thespend key spends. The viewing key only reads. The split
+is made so that a holder can later hand a viewing key to an accountant or an auditor, who sees
+the notes without any power to move them. Version 1 does not yet offer that export.
+Indexers. The SRC-20 indexers, the programs that rebuild the token ledger from Bitcoin,
+check every proof and keep the tree and the nullifiers next to the balances. Nothing outside
+Bitcoin and the indexers is needed, and no new coin or chain is involved.
+4 The Four Operations
+zks20 adds four operations to SRC-20 (Table 1). Each is one message in one Bitcoin transaction.
+Table 1:Operations added byzks20, with what each reveals and hides.
+Operation What it does Everyone sees Hidden
+Shield Moves a public balance
+into a new private note
+The sender, the tick, the
+amount
+Who owns the note
+Private transfer Spends 1 to 8 notes and
+creates 1 to 8 new notes of
+the same tick
+That a private transfer
+happened, and how many
+notes went in and out
+Tick, amounts, sender,
+recipient, which notes
+were spent
+Unshield Spends notes and pays a
+public amount to a Bitcoin
+address, with any change
+kept in a private note
+The tick, the amount, the
+recipient
+Which notes were spent,
+who owned them, the
+change
+Private mint Mints a tick that is still
+open for minting straight
+into a note
+The tick and the amount Who receives it
+The sender of a shield or a mint, and the recipient of an unshield, are decided by the Bitcoin
+transaction in the way SRC-20 already decides them: the sender is the address that owns the
+first input, and the recipient is the address of the first output. Nothing inside the message can
+name another sender, so nobody can move another holder’s tokens by writing a clever message.
+A private mint cannot be reduced. The proof fixes its amount, so a request that would go
+over the tick’s limit or its maximum supply is refused as a whole.
+5 Carrying a Message on Bitcoin
+A zks20 message is a short JSON text with a protocol name, an operation, the commitments,
+deliveries and nullifiers, and the proof. The sender picks one of two ways to put it on Bitcoin
+for each transaction, and indexers read both.
+• Stamps outputs. The standard SRC-20 way. The message is cut into 32-byte pieces that
+are stored as extra P2WSH outputs of one transaction. It is simple and fits any wallet, but
+the pieces stay in Bitcoin’s set of unspent outputs forever, and each locks 330 sats for good.
+• Witness. The message goes into the witness of a Taproot spend, in two transactions: a
+commit and a reveal. Witness data is cheaper and locks nothing, but it takes two transactions.
+Table 2 gives sizes computed from the message layout, without compression. Costs are
+estimates.
+3
+zks20: Private Balances for SRC-20 Litepaper
+Table 2:Message sizes and on-chain footprint for the two encodings (uncompressed; costs are estimates).
+Operation Message Stamps outputs Witness
+Shield or private mint 916B 29 outputs, ≈1,250vB, 9,570 sats
+locked
+≈230vB
+Private transfer (2 in, 2 out) 1,620B 51 outputs, ≈2,190vB, 16,830 sats
+locked
+≈405vB
+Unshield with change 1,149B 37 outputs, ≈1,590vB, 12,210 sats
+locked
+≈290vB
+The message is the same bytes in both ways, and the indexer applies the same rules. A
+transfer that moves up to 8 notes into up to 8 notes is possible and costs more. Smaller
+encodings are possible later.
+6 Privacy Guarantees and Limits
+The pool hides ownership and amounts of notes, and the links between a spent note and the
+notes it creates. It does not make a person invisible. The honest limits are these:
+• Shield and unshield are public. An observer sees what enters and what leaves. A
+shield of 1,000 followed soon by an unshield of 1,000 can be matched by timing and amount.
+Waiting, splitting amounts and mixing with other users’ activity weaken that link. The
+larger and busier the pool, the better.
+• The anonymity set is the pool.A note hides among all notes of the same tick that could
+have been spent. A young pool has few of them.
+• Bitcoin stays Bitcoin.The transaction that carries a message is public, including the
+address that pays its fee and the time it was sent. A fresh fee address keeps a private transfer
+unrelated to the holder’s other addresses. Network addresses of the sender are outside the
+protocol.
+• Tokens outside the pool stay public.zks20 changes nothing for ticks and addresses that
+never enter it.
+• Units. Amounts inside notes use 64 bits. For each tick the pool counts in the finest unit
+at which the tick’s maximum supply still fits, so a tick with a very large supply and many
+decimals is private in coarser units than it is public.
+Privacy and integrity are separate. A holder’s privacy comes from the zero knowledge proofs.
+The integrity of the supply—meaning that nobody mints tokens out of nothing, as expressed
+by (1)—comes from the same proofs plus the setup they depend on, described next.
+7 Trust Assumptions and Status
+Trusted setup. Groth16 needs a one-time setup that produces the proving and verification
+keys. Whoever holds secret leftovers of the setup could forge proofs, and a forged proof would
+create tokens inside the pool. The remedy is a multi-party ceremony: many independent
+participants each add randomness, and the keys are safe as long as one of them is honest.
+Status. Version 1 runs on test networks only: regtest, signet and testnet. Its keys are
+development keys made by a single party, so they are for testing and carry no value. The pool
+is refused on Bitcoin mainnet until a public ceremony has produced real keys.
+4
+zks20: Private Balances for SRC-20 Litepaper
+Agreement. The SRC-20 ledger has no consensus of its own beyond the indexers: they all
+apply the same rules to the same chain.zks20 becomes a rule of the mainnet ledger only when
+the indexers adopt it together. Until then it is an extension that test networks can already run.
+8 Future Work
+• A public ceremony for the keys.
+• Export of viewing keys for auditors.
+• Smaller message encodings.
+• A wider anonymity set through use.
+5
