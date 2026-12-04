@@ -12,6 +12,39 @@ extension, no SDK required: it is a redirect handshake over `https`.
 > `SINGLE` and `NONE` are rejected), shows a clear-signing approval, and **never
 > broadcasts**. Your app broadcasts (or combines/finalizes) the returned result.
 
+## Unified integration (recommended)
+
+Wonder exposes **two delivery mechanisms for the same signing boundary**. Integrate
+once with feature detection and you cover every environment:
+
+- **Browser extension present (desktop Chrome):** Wonder injects an in-page provider
+  `window.wonderWallet` (UniSat-shaped) with `signPsbt(psbtHex, opts)`. The approval
+  shows in the extension's own popup, the user never leaves your page, and you get the
+  signed result back inline.
+- **No extension (mobile browser, installed PWA, or any desktop without it):** use the
+  `#wwsign=` redirect handshake described below.
+
+```js
+// opts: { autoFinalized?, toSignInputs?, prevTxs? }
+async function wonderSignPsbt(psbt, opts = {}) {
+  if (window.wonderWallet && window.wonderWallet.signPsbt) {
+    // Extension path — native in-page popup, returns the signed psbt/txhex directly.
+    return await window.wonderWallet.signPsbt(psbt, opts);
+  }
+  // Web-handshake path — redirect out to Wonder; result returns in the callback fragment.
+  const req = { v: 1, psbt, network: 'mainnet',
+    callback: location.href.split('#')[0], origin: location.origin, ...opts };
+  location.href = 'https://wonder-wallet.com/app.html#wwsign=' + b64url(req);
+  // (execution resumes on the callback — read the result as in step 3 below)
+}
+```
+
+Both paths run the **same** `signProvider` core (sign-only, sighash-allowlisted, our
+inputs only, never broadcasts) and show the same decoded clear-signing approval. The
+extension popup additionally flags asset-bearing UTXOs and blocks locked ones.
+
+The rest of this doc covers the `#wwsign=` web-handshake (the no-extension path).
+
 ## 1. Open Wonder with the request
 
 Base64url-encode a small JSON request and put it in the URL **fragment** of the
