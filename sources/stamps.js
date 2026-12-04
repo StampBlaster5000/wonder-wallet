@@ -265,5 +265,6 @@ function src20DryRun(params, feeRate) {
 
 module.exports = {
   getBalance, getStamp, getSrc20Tick, src20Create, olgaMint, olgaEstimate, src20DryRun, BASE,
+  decodeTick, fmtSrc20, // shared SRC-20 formatting (reused by sources/estamps.js so e-SRC-20 matches)
   src101Create, resolveSrc101, getSrc101Names, getSrc101Primary, isSrc101Name, normSrc101, SRC101_BTC_DEPLOY,
 };

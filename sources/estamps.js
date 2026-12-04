@@ -7,6 +7,7 @@
 'use strict';
 
 const { fetchJson } = require('./http');
+const { decodeTick, fmtSrc20 } = require('./stamps'); // reuse SRC-20 tick-decode + amount formatting (parity)
 
 const BASE = process.env.ESTAMPS_API || 'https://ecx.stampchain.io/api/v2';
 
@@ -39,9 +40,9 @@ async function getSrc20Balance(address) {
   let rows = (res && res.data) || [];
   if (rows.length && rows[0] && rows[0].data) rows = rows.map((g) => g.data).flat(); // group-wrapped fallback
   return rows.map((x) => ({
-    tick: x.tick,
-    amount: x.amt != null ? x.amt : (x.amount != null ? x.amount : '0'),
-    img: x.deploy_img || x.img || null,
+    tick: decodeTick(x.tick),                              // emoji/escaped ticks → real chars (parity with SRC-20)
+    amount: fmtSrc20(x.amt ?? x.amount ?? x.balance),      // strip trailing zeros + group (was raw → "lots of zeros")
+    img: x.deploy_img || x.img || null,                   // RAW cover URL — the token renderer wraps it in api/img (don't pre-wrap)
   })).filter((x) => x.tick);
 }
 

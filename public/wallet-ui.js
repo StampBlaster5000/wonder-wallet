@@ -1511,7 +1511,7 @@
         // eCash (ECX): eStamps + e-SRC-20 from the ECX stampchain mirror. Native balance still comes from
         // api/btc/:addr (auto-tagged ?network=ecx → ECX Esplora). No CP/ord/runes/brc20 on this network.
         const ea = await fetch('api/ecx/' + encodeURIComponent(addr) + '/assets').then((r) => r.json()).catch(() => ({}));
-        res.esrc20 = (ea.esrc20 || []).map((x) => ({ kind: 'esrc20', name: x.tick, tick: x.tick, amount: x.amount, img: x.img ? ('api/img?url=' + encodeURIComponent(x.img)) : null }));
+        res.esrc20 = (ea.esrc20 || []).map((x) => ({ kind: 'esrc20', name: x.tick, tick: x.tick, amount: x.amount, img: x.img || null })); // RAW url — the tokens table wraps it in api/img once (pre-wrapping here double-encoded → broken covers)
         res.estamps = (ea.estamps || []).map((s) => ({ kind: 'estamp', title: 'eStamp #' + (s.estamp != null ? s.estamp : s.stamp), img: s.img ? ('api/img?url=' + encodeURIComponent(s.img)) : null, mime: s.mime || null, qty: s.qty, stamp: s.stamp, cpid: s.cpid }));
       } else if (ch === 'btc') {
         const a = await fetch('api/btc/' + encodeURIComponent(addr) + '/assets').then((r) => r.json());
