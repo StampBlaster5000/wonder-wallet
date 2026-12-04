@@ -170,6 +170,11 @@
     window.__activeAccount = null; // cleared on lock/none; set by renderUnlocked
     window.__connectedWallet = null; // set by renderConnected — the external-wallet session for the tools rail
     window.__hardwareWallet = null; // set by renderHardware — Ledger session (read-only in the Terminal for now)
+    // Remote sign-PSBT request from a dApp (Android/iOS/desktop browser): #wwsign=<base64url JSON
+    // {v,psbt,network,callback,origin,toSignInputs?,autoFinalized?}>. Captured here (BEFORE the state
+    // branch) so it fires whether the wallet is unlocked, locked (fires after unlock), or not yet created
+    // (fires after create/restore). The PSBT rides in the hash → never sent to our server. See flowRemoteSign.
+    if (!WWSIGN) { try { const ws = /[#&]wwsign=([^&]+)/.exec(location.hash || ''); if (ws) { try { WWSIGN = JSON.parse(b64urlDec(ws[1])); } catch (_) { WWSIGN = null; } try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} } } catch (_) {} }
     // Network toggle is a LOCAL-VAULT feature (our own derivation). A connected UniSat/OKX wallet
     // owns its own network, and Ledger-testnet isn't validated — so hide the badge for those.
     if (acctKind === 'connected' && CONN) { setTopbarTools(true); syncNetBadge(true, false); return renderConnected(); } // external wallet (UniSat/OKX/Wonder) — no vault
@@ -214,6 +219,7 @@
     try {
       if (/hardware/i.test(location.hash)) { history.replaceState(null, '', location.pathname); setTimeout(() => window.HardwareWallet && window.HardwareWallet.connectFlow(), 60); }
       else if (/restore/i.test(location.hash)) { history.replaceState(null, '', location.pathname); setTimeout(flowRestore, 40); }
+      // (A #wwsign= remote-sign request is captured earlier in render(), before the state branch.)
     } catch (_) {}
   }
 
@@ -546,6 +552,10 @@
   let CONN = null; // a connected external wallet (UniSat / OKX / Wonder Wallet) via wallet-connect.js
   function isConn() { return acctKind === 'connected' && !!CONN; } // connected external-wallet session (no local keys)
   let DASH_PRICES = {}, DASH_ASSETS = null, dashSeq = 0, _vaultDL = false;
+  let WWSIGN = null; // pending remote sign-PSBT request (a dApp opened #wwsign=<payload>); see flowRemoteSign
+  // URL-safe base64 for the remote-sign request/result payloads (unicode-safe).
+  function b64urlEnc(s) { return btoa(unescape(encodeURIComponent(String(s)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function b64urlDec(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return decodeURIComponent(escape(atob(s))); }
   // ── Privacy view — masks balances / values across BTC · ETH · SOL. Shares the extension's key. ──
   let PRIVACY = false; try { PRIVACY = localStorage.getItem('ww:privacy') === '1'; } catch (_) {}
   let PF = { usd: {}, nat: {}, total: 0 }, DASH_ACC = null; // cached so a privacy toggle repaints without refetch
@@ -726,6 +736,7 @@
 
   function renderUnlocked() {
     saveLastAcct(); // remember the current account + chain so a refresh returns here
+    if (WWSIGN && !WWSIGN._fired) { WWSIGN._fired = true; setTimeout(flowRemoteSign, 140); } // pending dApp sign request → approval
     setTopbarTools(true); // local unlocked wallet → show the tools rail + Backup/privacy. Idempotent, but
     // essential: renderUnlocked() is called DIRECTLY after unlock / create / restore (bypassing render(),
     // which is the only other place setTopbarTools runs) — without this the rail stays hidden until reload.
@@ -2691,6 +2702,110 @@
     for (const [t, h] of got) { if (h) out[t] = h; }
     return out;
   }
+  // ── Remote PSBT signing (advanced tool — one-shot web handshake) ─────────────────────────────────
+  // A dApp (Android/iOS/desktop web — no extension, no native app) opens
+  //   https://wonder-wallet.com/#wwsign=<base64url {v,psbt,network,callback,origin,toSignInputs?,autoFinalized?}>
+  // Wonder decodes + clear-signs the PSBT (NEVER broadcasts), then redirects the signed result back to the
+  // dApp's https callback in the URL FRAGMENT (so the signed data never touches the callback's server).
+  // WWSIGN is captured in render() (before the state branch); renderUnlocked() fires this once unlocked.
+  const NET_BADGE = { mainnet: ['Bitcoin', '#f7931a'], testnet: ['Bitcoin Testnet', '#e0902b'], ecx: ['eCash (ECX)', '#4aa3ff'], 'ecx-testnet': ['eCash Testnet', '#4aa3ff'] };
+  function remoteSignReturn(obj) {
+    const req = WWSIGN || {}; WWSIGN = null;
+    const cb = String(req.callback || '');
+    let url = null;
+    try { const u = new URL(cb); if (u.protocol === 'https:') url = cb; } catch (_) {}
+    if (!url) {
+      // No safe callback to return to — show the result so the user can hand it back manually.
+      if (obj && obj.ok) {
+        const val = obj.txhex || obj.psbt || '';
+        const c = modal(`<h3 class="m-title">Signed ✓</h3>
+          <p class="fine">No valid return link was provided, so copy the signed result back to the app yourself.</p>
+          <textarea class="m-in" id="rsOut" rows="5" readonly style="font-family:monospace;font-size:11px;word-break:break-all">${esc(val)}</textarea>
+          <div class="wbtns"><button class="primary" id="rsCopy">Copy</button><button class="ghost" id="rsDone">Done</button></div>`);
+        $('#rsCopy').onclick = () => { try { navigator.clipboard.writeText(val); $('#rsCopy').textContent = 'Copied ✓'; } catch (_) {} };
+        $('#rsDone').onclick = () => { closeModal(); renderUnlocked(); };
+      } else { closeModal(); renderUnlocked(); }
+      return;
+    }
+    const sep = cb.indexOf('#') >= 0 ? '&' : '#';
+    try { location.href = cb + sep + 'wwsign=' + b64urlEnc(JSON.stringify(obj)); } catch (_) { closeModal(); renderUnlocked(); }
+  }
+  function flowRemoteSign() {
+    const req = WWSIGN;
+    if (!req || typeof req.psbt !== 'string' || !req.psbt) { WWSIGN = null; return; }
+    // Watch-only and hardware (Ledger) accounts have no local seed → can't service a remote sign here.
+    if (acctKind === 'watch' || acctKind === 'hardware') {
+      const c = modal(`<h3 class="m-title">Can't sign here</h3>
+        <p class="fine">A site asked Wonder to sign a transaction, but the active account is ${acctKind === 'hardware' ? 'a hardware wallet' : 'watch-only'} and can't sign a remote request. Switch to a software account and reopen the link.</p>
+        <div class="wbtns"><button class="ghost" id="rsRej">Dismiss</button></div>`);
+      $('#rsRej').onclick = () => remoteSignReturn({ ok: false, error: 'unsupported_account' });
+      return;
+    }
+    const signNet = (req.network === 'testnet' || req.network === 'ecx' || req.network === 'ecx-testnet') ? req.network : 'mainnet';
+    let desc; try { desc = C.describePsbt(req.psbt, signNet); } catch (e) {
+      const c = modal(`<h3 class="m-title">Invalid request</h3>
+        <p class="fine">Wonder couldn't read the transaction this site asked you to sign. Nothing was signed.</p>
+        <div class="wbtns"><button class="ghost" id="rsRej">Dismiss</button></div>`);
+      $('#rsRej').onclick = () => remoteSignReturn({ ok: false, error: 'invalid_psbt' });
+      return;
+    }
+    // Which addresses are ours (across all of this account's BTC types) — for the "to you" tags.
+    const mine = new Set();
+    try {
+      if (acctKind === 'imported') { const im = currentImported(); if (im) Object.values(im.bitcoin).forEach((b) => b && b.address && mine.add(b.address)); }
+      else { const a = C.accounts(curAccount, 0, signNet); ['nativeSegwit', 'taproot', 'nestedSegwit', 'legacy'].forEach((t) => { if (a.bitcoin[t]) mine.add(a.bitcoin[t].address); }); }
+    } catch (_) {}
+    const ins = desc.inputs || [], outs = desc.outputs || [];
+    const haveAllIn = ins.length > 0 && ins.every((i) => i.value != null);
+    const sumIn = haveAllIn ? ins.reduce((s, i) => s + i.value, 0) : null;
+    const sumOut = outs.reduce((s, o) => s + (o.value || 0), 0);
+    const fee = (sumIn != null) ? (sumIn - sumOut) : null;
+    const minedIn = ins.filter((i) => i.address && mine.has(i.address)).length;
+    const btc8 = (sats) => (sats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '');
+    const [netName, netCol] = NET_BADGE[signNet] || NET_BADGE.mainnet;
+    const SHOW = 12;
+    const outRows = outs.slice(0, SHOW).map((o) => {
+      if (o.opReturn) return `<div class="rs-row"><span class="rs-addr" style="color:#8b8597">OP_RETURN (data)</span><span class="rs-val">—</span></div>`;
+      const toYou = o.address && mine.has(o.address);
+      return `<div class="rs-row"><span class="rs-addr">${esc(shortA(o.address || '(unparseable)'))}${toYou ? ' <b style="color:#4ad07d">· you</b>' : ''}</span><span class="rs-val">${btc8(o.value)} BTC</span></div>`;
+    }).join('') + (outs.length > SHOW ? `<div class="rs-row rs-more">+${outs.length - SHOW} more output${outs.length - SHOW === 1 ? '' : 's'}</div>` : '');
+    let cbHost = ''; try { cbHost = new URL(req.callback).host; } catch (_) {}
+    const origin = req.origin || cbHost || 'an app';
+    const c = modal(`<h3 class="m-title">Signature request</h3>
+      <div class="rs-origin"><span class="rs-site">${esc(origin)}</span> wants Wonder to <b>sign</b> a transaction.</div>
+      <div class="rs-meta">
+        <span class="rs-chip" style="color:${netCol};border-color:${netCol}66">${esc(netName)}</span>
+        ${req.autoFinalized ? '<span class="rs-chip">finalize</span>' : '<span class="rs-chip">partial sign</span>'}
+        <span class="rs-chip">${ins.length} input${ins.length === 1 ? '' : 's'}${minedIn ? ` · ${minedIn} yours` : ''}</span>
+      </div>
+      ${(signNet === 'ecx' || signNet === 'ecx-testnet') ? '<div class="fine" style="color:#4aa3ff">⛓ eCash (ECX) — replay protection must be set by the requesting app (nLockTime marker + non-final input).</div>' : ''}
+      <div class="rs-outs"><div class="rs-outs-h">Outputs</div>${outRows}</div>
+      <div class="rs-fee">${fee != null ? `Network fee: <b>${btc8(fee)} BTC</b>` : '<span style="color:#e0902b">Fee unknown — some input amounts are missing from this PSBT.</span>'}</div>
+      <p class="fine">Wonder signs <b>only the inputs that belong to this wallet</b> and <b>never broadcasts</b> — the requesting app gets the signed transaction back. Review the outputs above before approving.</p>
+      <div id="rsStatus" class="statusline" hidden></div>
+      <div class="wbtns"><button class="ghost" id="rsRej">Reject</button><button class="primary" id="rsGo">Approve &amp; sign</button></div>`);
+    $('#rsRej').onclick = () => remoteSignReturn({ ok: false, error: 'rejected' });
+    $('#rsGo').onclick = async () => {
+      const st = $('#rsStatus'); if (st) { st.hidden = false; st.textContent = 'Signing…'; }
+      $('#rsGo').disabled = true;
+      try {
+        const opts = { psbt: req.psbt, network: signNet, account: curAccount, index: 0, type: curBtcType(), autoFinalized: !!req.autoFinalized };
+        if (acctKind === 'imported') opts.importedId = impId;
+        else opts.types = ['nativeSegwit', 'taproot', 'nestedSegwit', 'legacy']; // sign across any of this account's address types
+        if (Array.isArray(req.toSignInputs) && req.toSignInputs.length) opts.toSignInputs = req.toSignInputs;
+        const res = C.signProvider(opts);
+        remoteSignReturn(res && res.txhex
+          ? { ok: true, txhex: res.txhex, txid: res.txid, signed: res.signed, network: signNet }
+          : { ok: true, psbt: res.psbt, signed: res.signed, network: signNet });
+      } catch (e) {
+        const msg = String((e && e.message) || e);
+        if (st) { st.hidden = false; st.textContent = 'Could not sign: ' + msg; }
+        $('#rsGo').disabled = false;
+        // Don't auto-redirect on error the user can retry (e.g. nothing to sign) — let them close.
+      }
+    };
+  }
+
   async function flowSend(acc) {
     // eCash (ECX): the send carries the replay marker automatically — flowSend calls C.send without an
     // explicit network, so net-mode's patchCore injects network='ecx', and buildSend sets nLockTime +

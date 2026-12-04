@@ -468,6 +468,19 @@ button.achip:hover { border-color: var(--gold); filter: none; color: var(--gold2
 #walletBody { display: flex; flex-direction: column; gap: 14px; }
 .wbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
+/* ── Remote PSBT signing (advanced tool) approval ── */
+.rs-origin { font-size: 14px; margin-bottom: 10px; line-height: 1.4; }
+.rs-origin .rs-site { color: var(--gold2); font-weight: 600; word-break: break-all; }
+.rs-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.rs-chip { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted2); white-space: nowrap; }
+.rs-outs { border: 1px solid var(--border); border-radius: 10px; background: var(--surface2); padding: 8px 10px; margin: 10px 0; }
+.rs-outs-h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted2); margin-bottom: 5px; }
+.rs-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 3px 0; font-family: 'DM Mono', monospace; }
+.rs-row .rs-addr { color: var(--text); word-break: break-all; }
+.rs-row .rs-val { color: var(--gold2); white-space: nowrap; }
+.rs-row.rs-more { color: var(--muted2); font-style: italic; justify-content: center; }
+.rs-fee { font-size: 13px; margin: 4px 0 2px; }
+
 /* ── Wonder dashboard (Terminal + web wallet) ── */
 .dash-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .dash-head-r { display: flex; align-items: center; gap: 8px; }
