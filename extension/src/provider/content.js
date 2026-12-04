@@ -31,15 +31,24 @@
     var reply = function (payload) {
       window.postMessage({ channel: CHANNEL_RES, id: msg.id, result: payload && payload.result, error: payload && payload.error }, window.location.origin);
     };
-    try {
-      chrome.runtime.sendMessage({ type: 'ww_provider_request', method: msg.method, params: msg.params }, function (resp) {
-        if (chrome.runtime.lastError) { reply({ error: { code: 4900, message: 'Wallet background unavailable — retry.' } }); return; }
-        reply(resp || { error: { code: -32603, message: 'No response' } });
-      });
-    } catch (_) {
-      reply({ error: { code: 4900, message: 'Wallet background unavailable — retry.' } });
-    }
+    sendBg({ type: 'ww_provider_request', method: msg.method, params: msg.params }, reply, 3);
   });
+
+  // chrome.runtime.lastError on sendMessage means the one-shot message was NOT delivered — Chrome evicts
+  // the MV3 service worker under load (e.g. stampchain's collection page loads ~500 stamp images), and the
+  // first message after eviction is dropped. Because it was never delivered, a retry can't double-execute
+  // (reads are idempotent; signing is gated by the approval window either way) — so we retry a few times
+  // with a short backoff to wake the worker before surfacing 4900 (documented safe-to-retry). (issue #2)
+  function sendBg(payload, cb, tries) {
+    tries = tries == null ? 3 : tries;
+    var retry = function () { if (tries > 1) { setTimeout(function () { sendBg(payload, cb, tries - 1); }, 180); return true; } return false; };
+    try {
+      chrome.runtime.sendMessage(payload, function (resp) {
+        if (chrome.runtime.lastError) { if (!retry()) cb({ error: { code: 4900, message: 'Wallet background unavailable — retry.' } }); return; }
+        cb(resp || { error: { code: -32603, message: 'No response' } });
+      });
+    } catch (_) { if (!retry()) cb({ error: { code: 4900, message: 'Wallet background unavailable — retry.' } }); }
+  }
 
   // 2b. Background -> page. Forward wallet events (accountsChanged / networkChanged / disconnect).
   chrome.runtime.onMessage.addListener(function (m) {

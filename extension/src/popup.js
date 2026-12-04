@@ -103,6 +103,9 @@
     if (!t) return '';
     if (t.stamp != null) return 'st:' + t.stamp;                                              // Bitcoin Stamp
     if (t.kind === 'name') return 'nm:' + String(t.name || t.title).toUpperCase();             // .btc name
+    if (t.kind === 'ord') return 'o:' + String(t.id);                                          // Ordinal inscription
+    if (t.kind === 'rune') return 'r:' + String(t.name).toUpperCase();                         // Rune
+    if (t.kind === 'brc20') return 'b:' + String(t.tick || t.name).toUpperCase();              // BRC-20 (distinct from SRC-20 's:')
     if (t.contract) return 'e:' + String(t.contract).toLowerCase() + ':' + (t.tokenId != null ? t.tokenId : ''); // ETH NFT
     if (t.id) return 'so:' + String(t.id);                                                     // SOL NFT
     if (t.src20 || t.tick) return 's:' + String(t.tick || t.name).toUpperCase();
@@ -742,7 +745,7 @@
       + '<div class="util-row">'
       + (chain === 'btc' ? '<button class="cc-launch" id="bActivity" title="Transaction history">⧗ Activity</button>' : '')
       + '</div>'
-      + '<div class="asset-tabs"><button class="atab ' + (tab === 'tokens' ? 'on' : '') + '" data-tab="tokens">Tokens</button><button class="atab ' + (tab === 'collectibles' ? 'on' : '') + '" data-tab="collectibles">Collectibles</button></div>'
+      + '<div class="asset-tabs" id="assetTabs"></div>'
       + '<div id="assetBody"><div class="empty">Loading ' + esc(c.name) + ' assets…</div></div>'
       + '<div class="ext-footer"><div class="actions">'
       + ((chain === 'btc' && hwBt === 'nativeSegwit' && HW.mfp) ? '<button class="btn" id="bHwSend">Send</button>' : '')
@@ -1194,7 +1197,7 @@
       + (chain === 'btc' ? '<button class="cc-launch" id="bActivity" title="Transaction history + Coin Control — status, metaprotocol actions, boost stuck txs, UTXO management">⧗ Activity</button>' : '')
       + (((chain === 'btc' && canSignBtc()) || acctKind === 'hd') ? '<button class="cc-launch" id="bTools" title="Advanced Tools — Counterparty actions (send, sweep, MPMA, dispenser, dividend, destroy, issuance, fairminter, fairmint) + Emblem Vault bridge">❖ Tools</button>' : '')
       + '</div>'
-      + '<div class="asset-tabs"><button class="atab ' + (tab === 'tokens' ? 'on' : '') + '" data-tab="tokens">Tokens</button><button class="atab ' + (tab === 'collectibles' ? 'on' : '') + '" data-tab="collectibles">Collectibles</button></div>'
+      + '<div class="asset-tabs" id="assetTabs"></div>'
       + '<div id="assetBody"><div class="empty">Loading ' + esc(c.name) + ' assets…</div></div>'
       + '<div class="ext-footer">'
       + '<div class="actions"><button class="btn" id="bReceive">Receive</button><button class="btn ghost" id="bSend">Send</button></div>'
@@ -1515,6 +1518,16 @@
             res.collectibles.unshift({ kind: 'name', title: n.name, name: n.name, img: n.img ? ('api/img?url=' + encodeURIComponent(n.img)) : null, primary: !!n.primary, deploy: n.deploy });
           });
         } catch (e4) {}
+        // Ordinals + Runes + BRC-20 — lazy enrichment (shared /ord endpoint: Ordiscan/UniSat-backed). Tabs
+        // light up when it lands; the fast XCP/SRC-20/Stamps tabs render first.
+        res.ordinals = []; res.runes = []; res.brc20 = [];
+        fetch('api/btc/' + encodeURIComponent(addr) + '/ord').then(function (r) { return r.json(); }).then(function (o) {
+          if (seq !== loadSeq) return;
+          res.ordinals = (o.inscriptions || []).map(function (it) { return { kind: 'ord', id: it.id, title: it.number != null ? ('#' + it.number) : short(it.id), img: proxied('api/ord/content/' + encodeURIComponent(it.id)), mime: it.mime || null }; });
+          res.runes = (o.runes || []).map(function (rn) { return { kind: 'rune', name: rn.symbol ? (rn.name + ' ' + rn.symbol) : rn.name, amount: rn.amount }; });
+          res.brc20 = (o.brc20 || []).map(function (b) { return { kind: 'brc20', name: b.tick, tick: b.tick, amount: b.balance, transferrable: b.transferrable }; });
+          if (ASSETS === res) renderAssetBody();
+        }).catch(function () {});
       } else if (chain === 'eth') {
         var e = await fetch('api/eth/' + encodeURIComponent(addr)).then(function (r) { return r.json(); });
         res.native = e.eth || 0; res.usd = res.native * (PRICES.ethereum || 0);
@@ -1533,13 +1546,45 @@
     renderAssetBody();
   }
 
+  // ── Smart asset tabs (parity with the Terminal): tabs derived from holdings. BTC → XCP · SRC-20 ·
+  // Stamps · Ordinals · Runes · BRC-20 (each shown only when held); ETH/SOL → Tokens · NFTs. ──
+  var ASSET_CATS = {
+    btc: [
+      { key: 'xcp', label: 'XCP', type: 'tok', src: 'tokens', pred: function (t) { return !!t.cp; } },
+      { key: 'src20', label: 'SRC-20', type: 'tok', src: 'tokens', pred: function (t) { return !!t.src20; } },
+      { key: 'stamps', label: 'Stamps', type: 'grid', src: 'collectibles' },
+      { key: 'ordinals', label: 'Ordinals', type: 'ord', src: 'ordinals' },
+      { key: 'runes', label: 'Runes', type: 'fung', src: 'runes' },
+      { key: 'brc20', label: 'BRC-20', type: 'fung', src: 'brc20' },
+    ],
+    eth: [ { key: 'tokens', label: 'Tokens', type: 'tok', src: 'tokens' }, { key: 'collectibles', label: 'NFTs', type: 'grid', src: 'collectibles' } ],
+    sol: [ { key: 'tokens', label: 'Tokens', type: 'tok', src: 'tokens' }, { key: 'collectibles', label: 'NFTs', type: 'grid', src: 'collectibles' } ],
+  };
+  function assetCats() {
+    var A = ASSETS || {}; var specs = ASSET_CATS[chain] || ASSET_CATS.btc;
+    return specs.map(function (s) { return { key: s.key, label: s.label, type: s.type, src: s.src, pred: s.pred, items: (A[s.src] || []).filter(s.pred || function () { return true; }) }; });
+  }
+  function renderAssetTabs(cats, active) {
+    var bar = document.getElementById('assetTabs'); if (!bar) return;
+    var shown = cats.filter(function (c) { return c.items.length; }); if (!shown.length) shown = [active];
+    bar.innerHTML = shown.map(function (c) { return '<button class="atab ' + (c.key === active.key ? 'on' : '') + '" data-tab="' + c.key + '">' + esc(c.label) + (c.items.length ? ' <span class="atab-n">' + c.items.length + '</span>' : '') + '</button>'; }).join('');
+    bar.querySelectorAll('.atab').forEach(function (b) { b.onclick = function () { tab = b.dataset.tab; renderAssetBody(); }; });
+  }
+
   function renderAssetBody() {
     var body = document.getElementById('assetBody'); if (!body) return;
     if (!ASSETS) { body.innerHTML = '<div class="empty">Loading…</div>'; return; }
-    if (tab === 'tokens') {
-      if (!ASSETS.tokens.length) { body.innerHTML = '<div class="empty">No tokens on this ' + esc(CH[chain].name) + ' address.</div>'; return; }
+    var cats = assetCats();
+    var visible = cats.filter(function (c) { return c.items.length; });
+    var active = null; for (var ci = 0; ci < visible.length; ci++) { if (visible[ci].key === tab) { active = visible[ci]; break; } }
+    if (!active) active = visible[0] || cats[0];
+    tab = active.key;
+    renderAssetTabs(cats, active);
+    var srcArr = ASSETS[active.src] || [];
+    if (active.type === 'tok') {
+      if (!active.items.length) { body.innerHTML = '<div class="empty">No ' + esc(active.label) + ' on this ' + esc(CH[chain].name) + ' address.</div>'; return; }
       var favs = loadFavs();
-      ASSETS.tokens.sort(function (a, b) { return (favs.has(favKey(b)) ? 1 : 0) - (favs.has(favKey(a)) ? 1 : 0); }); // favorites pinned on top
+      srcArr.sort(function (a, b) { return (favs.has(favKey(b)) ? 1 : 0) - (favs.has(favKey(a)) ? 1 : 0); }); // favorites pinned on top
       var canXfer = chain === 'btc' && (canSignBtc() || (acctKind === 'hardware' && HW && !hwAgg)); // Ledger signs SRC-20 on-device
       var isEth = chain === 'eth';
       // On Ethereum, hide low-value / unpriced tokens (airdrop spam) by default — a footer toggle
@@ -1547,7 +1592,8 @@
       var spamPref = lsGet('ww:hidespam', true) !== false;
       var hideSpam = isEth && spamPref;
       var hidden = 0;
-      var rows = ASSETS.tokens.map(function (t, i) {
+      var rows = srcArr.map(function (t, i) {
+        if (active.pred && !active.pred(t)) return ''; // only this category's tokens (XCP vs SRC-20)
         if (hideSpam && t.eth && !(t.value != null && t.value >= 0.01)) { hidden++; return ''; }
         var ic;
         if (t.img) ic = '<img class="tok-ic" loading="lazy" src="api/img?url=' + encodeURIComponent(t.img) + '"/>';
@@ -1576,6 +1622,35 @@
       body.querySelectorAll('.tok-fav[data-fav]').forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); var t = ASSETS.tokens[+b.dataset.fav]; if (t) { toggleFav(t); renderAssetBody(); } }; });
       body.querySelectorAll('[data-cp]').forEach(function (b) { b.onclick = function () { var t = ASSETS.tokens[+b.dataset.cp]; if (t) cpTokenDetail(t); }; });
       loadCpTokenIcons(body); // swap placeholders for real artwork where it resolves
+    } else if (active.type === 'fung') {
+      // Runes / BRC-20 — fungible rows; tap a row for Send + BATL time-lock.
+      if (!active.items.length) { body.innerHTML = '<div class="empty">No ' + esc(active.label) + ' on this address.</div>'; return; }
+      var ffavs = loadFavs();
+      srcArr.sort(function (a, b) { return (ffavs.has(favKey(b)) ? 1 : 0) - (ffavs.has(favKey(a)) ? 1 : 0); });
+      body.innerHTML = '<div class="tok-list">' + srcArr.map(function (t, i) {
+        var favB = '<button class="tok-fav' + (ffavs.has(favKey(t)) ? ' on' : '') + '" data-fav="' + i + '" title="Pin favorite">★</button>';
+        var ic = '<span class="tok-ic ph">' + esc(String(t.name || '?').slice(0, 2)) + '</span>';
+        return '<div class="tok-row" data-fung="' + i + '">' + favB + ic + '<span class="tok-name">' + esc(t.name) + '</span><span class="tok-amt">' + esc(mask(String(t.amount))) + '</span><span class="tok-chev">›</span></div>';
+      }).join('') + '</div>';
+      body.querySelectorAll('.tok-fav[data-fav]').forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); var t = srcArr[+b.dataset.fav]; if (t) { toggleFav(t); renderAssetBody(); } }; });
+      body.querySelectorAll('[data-fung]').forEach(function (b) { b.onclick = function () { var t = srcArr[+b.dataset.fung]; if (t) batlAssetDetail(t); }; });
+    } else if (active.type === 'ord') {
+      // Ordinals — inscription grid; tap for detail (rare sats) + Send.
+      if (!active.items.length) { body.innerHTML = '<div class="empty">No Ordinals on this address.</div>'; return; }
+      var ofavs = loadFavs();
+      srcArr.sort(function (a, b) { return (ofavs.has(favKey(b)) ? 1 : 0) - (ofavs.has(favKey(a)) ? 1 : 0); });
+      body.innerHTML = '<div class="nft-grid">' + srcArr.map(function (n, i) {
+        var favB = '<button class="nft-fav' + (ofavs.has(favKey(n)) ? ' on' : '') + '" data-fav="' + i + '" title="Pin favorite">★</button>';
+        var isHtml = n.mime && /html|javascript|text\//i.test(n.mime);
+        var media, badge = '';
+        if (isHtml) { media = '<iframe class="nft-frame" sandbox="allow-scripts" scrolling="no" loading="lazy" src="' + esc(n.img) + '"></iframe>'; badge = '<span class="htmlbadge">' + (/html|javascript/i.test(n.mime) ? 'HTML' : 'TXT') + '</span>'; }
+        else if (n.img) { media = '<img loading="lazy" data-orderr="1" src="' + esc(n.img) + '"/>'; }
+        else media = '<span class="nft-ph"></span>';
+        return '<div class="nft-cell" data-i="' + i + '" title="' + esc(n.title) + '">' + favB + media + badge + '<div class="nft-t"><span class="nft-tnum">' + esc(n.title) + '</span></div></div>';
+      }).join('') + '</div>';
+      body.querySelectorAll('.nft-fav[data-fav]').forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); var n = srcArr[+b.dataset.fav]; if (n) { toggleFav(n); renderAssetBody(); } }; });
+      body.querySelectorAll('.nft-cell').forEach(function (cell) { cell.onclick = function () { var n = srcArr[+cell.dataset.i]; if (n) ordDetail(n); }; });
+      body.querySelectorAll('img[data-orderr]').forEach(function (img) { img.addEventListener('error', function () { var ph = document.createElement('span'); ph.className = 'nft-err'; ph.innerHTML = '<small>Couldn’t load</small>'; if (img.parentNode) img.parentNode.replaceChild(ph, img); }, { once: true }); });
     } else {
       if (!ASSETS.collectibles.length) { body.innerHTML = '<div class="empty">' + esc(ASSETS.note || ('No collectibles on this ' + CH[chain].name + ' address.')) + '</div>'; return; }
       var cfavs = loadFavs();
@@ -3256,6 +3331,166 @@
     for (var i = keys.length - 2; i >= 0; i--) { var v = Math.max(num(fees[keys[i]], prev + 1), prev + 1); out[keys[i]] = v; prev = v; }
     return out;
   }
+  // ── Runes / Ordinals / BRC-20 — detail + Send + BATL time-lock (parity with the Terminal Terminal flows) ──
+  function _fmtU(base, dec) { base = BigInt(base); dec = Number(dec) || 0; if (!dec) return base.toLocaleString('en-US'); var s = base.toString().padStart(dec + 1, '0'); var w = s.slice(0, -dec).replace(/\B(?=(\d{3})+(?!\d))/g, ','); var f = s.slice(-dec).replace(/0+$/, ''); return f ? (w + '.' + f) : w; }
+  function _parseU(str, dec) { dec = Number(dec) || 0; var p = String(str).trim().replace(/,/g, '').split('.'); var w = p[0] || '', f = p[1] || ''; if (!/^\d*$/.test(w) || !/^\d*$/.test(f)) throw new Error('bad amount'); var frac = (f + '0'.repeat(dec)).slice(0, dec); return (BigInt(w || '0') * (BigInt(10) ** BigInt(dec)) + BigInt(frac || '0')).toString(); }
+  function _sendParams() { return { account: curAccount, importedId: acctKind === 'imported' ? impId : null, type: acctKind === 'imported' ? impBtcType(impId) : acctBtcType(curAccount), network: NET() }; }
+  async function _feeAndSpendable(from, excludeKeys) {
+    var fees = { fastestFee: 10, halfHourFee: 6, hourFee: 3 };
+    try { fees = await fetch('api/btc/fees').then(function (r) { return r.json(); }); } catch (e) {}
+    var cc = {}; try { cc = ccApplyMeta(from, await fetch('api/btc/' + from + '/coincontrol').then(function (r) { return r.json(); })); } catch (e) {}
+    var feeUtxos = (cc.utxos || []).filter(function (u) { return u.category === 'spendable' && !u.frozen && !u.timelocked && !(excludeKeys && excludeKeys.has(u.txid + ':' + u.vout)); }).map(function (u) { return { txid: u.txid, vout: u.vout, value: u.value }; });
+    return { fees: fees, feeUtxos: feeUtxos };
+  }
+  // Shared confirm overlay → broadcast a prebuilt { txhex } result.
+  function _confirmBroadcast(title, rowsHtml, warn, res) {
+    overlay('<div class="sd-sheet"><div class="p-name" style="margin-bottom:8px">' + title + '</div>' + rowsHtml
+      + '<div class="sd-row"><span class="sd-k">Miner fee</span><span class="sd-v">' + Number(res.fee).toLocaleString('en-US') + ' sats · ' + (res.vsize ? (res.fee / res.vsize).toFixed(1) : '') + ' s/vB</span></div>'
+      + '<div class="p-hint" style="margin-top:8px">' + (warn || '⚠ On-chain and irreversible once broadcast.') + '</div>'
+      + '<div id="cbStatus" class="p-err"></div>'
+      + '<div class="actions"><button class="btn ghost" id="cbCancel">Cancel</button><button class="btn" id="cbGo">Broadcast</button></div></div>');
+    document.getElementById('cbCancel').onclick = closeOv;
+    document.getElementById('cbGo').onclick = async function () {
+      var s = document.getElementById('cbStatus'); s.className = 'p-hint'; s.textContent = 'Broadcasting…';
+      try { var r = await bcast(res.txhex); if (r.error) throw new Error(r.detail || r.error); closeOv(); var b = document.getElementById('assetBody'); if (b) b.innerHTML = '<div class="empty">Refreshing…</div>'; loadAssets(currentAddress()); }
+      catch (e) { s.className = 'p-err'; s.textContent = 'Failed: ' + (e.message || 'broadcast error'); }
+    };
+  }
+
+  function batlAssetDetail(n) {
+    var isRune = n.kind === 'rune', label = isRune ? 'Rune' : 'BRC-20', ro = !canSignBtc();
+    overlay('<div class="sd-sheet"><div class="p-name" style="margin-bottom:8px">' + esc(n.name || n.tick) + '</div>'
+      + '<div class="sd-row"><span class="sd-k">Type</span><span class="sd-v">' + label + '</span></div>'
+      + '<div class="sd-row"><span class="sd-k">Balance</span><span class="sd-v">' + esc(mask(String(n.amount))) + '</span></div>'
+      + (n.transferrable != null ? '<div class="sd-row"><span class="sd-k">Transferable</span><span class="sd-v">' + esc(mask(String(n.transferrable))) + '</span></div>' : '')
+      + (ro ? '<div class="p-hint" style="margin-top:8px">Unlock this wallet to send or time-lock.</div>' : '')
+      + '<div class="actions">' + (ro ? '' : '<button class="btn" id="baSend">Send</button><button class="btn ghost" id="baLock">⛓ Time-lock</button>') + '</div>'
+      + '<div class="actions"><button class="btn ghost" id="baClose">Close</button></div></div>');
+    document.getElementById('baClose').onclick = closeOv;
+    var sb = document.getElementById('baSend'); if (sb) sb.onclick = function () { closeOv(); if (isRune) runeMoveFlow(n, false); else brc20Flow(n, 'send'); };
+    var lb = document.getElementById('baLock'); if (lb) lb.onclick = function () { closeOv(); if (isRune) runeMoveFlow(n, true); else brc20Flow(n, 'lock'); };
+  }
+
+  // Rune transfer (lock=false) / BATL time-lock (lock=true) of EXISTING holdings.
+  async function runeMoveFlow(n, lock) {
+    if (!canSignBtc()) return;
+    var from = curBtcAddress(), type = _sendParams().type;
+    if (lock && type !== 'taproot') { overlay('<div class="sd-sheet"><div class="p-name">⛓ Time-lock ' + esc(n.name) + '</div><div class="p-hint">BATL locks are owned by a Taproot key — switch this account to its Taproot address to lock.</div><div class="actions"><button class="btn" id="x">OK</button></div></div>'); document.getElementById('x').onclick = closeOv; return; }
+    overlay('<div class="sd-sheet"><div class="p-name">' + (lock ? '⛓ Time-lock ' : 'Send ') + esc(n.name) + '</div><div class="p-hint">Loading…</div></div>');
+    var ru; try { ru = await fetch('api/btc/' + from + '/rune-utxos?name=' + encodeURIComponent(n.name.split(' ')[0])).then(function (r) { return r.json(); }); } catch (e) { return; }
+    if (!ru.rune || !ru.rune.id || !(ru.utxos && ru.utxos.length)) { overlay('<div class="sd-sheet"><div class="p-err">No spendable ' + esc(n.name) + ' UTXOs here.</div><div class="actions"><button class="btn" id="x">Close</button></div></div>'); document.getElementById('x').onclick = closeOv; return; }
+    var dec = ru.rune.decimals || 0, heldBase = ru.utxos.reduce(function (a, u) { return a + BigInt(u.runeAmount); }, BigInt(0));
+    var ctx = await _feeAndSpendable(from, new Set(ru.utxos.map(function (u) { return u.txid + ':' + u.vout; })));
+    var feeRate = (window.staggerFees ? staggerFees(ctx.fees) : ctx.fees).halfHourFee || 6;
+    overlay('<div class="sd-sheet"><div class="p-name">' + (lock ? '⛓ Time-lock ' : 'Send ') + esc(ru.rune.formattedName || n.name) + '</div>'
+      + '<div class="sd-row"><span class="sd-k">Balance</span><span class="sd-v">' + esc(_fmtU(heldBase, dec)) + '</span></div>'
+      + '<input id="rmAmt" class="p-in" placeholder="Amount" inputmode="decimal"/>'
+      + (lock ? '<input id="rmBlocks" class="p-in" type="number" min="1" max="65535" placeholder="Lock blocks (1–65535)" style="margin-top:6px"/>'
+             : '<input id="rmTo" class="p-in" placeholder="Recipient address" spellcheck="false" style="margin-top:6px"/>')
+      + feeRowHtml(ctx.fees)
+      + '<div id="rmErr" class="p-err"></div>'
+      + '<div class="actions"><button class="btn ghost" id="rmCancel">Cancel</button><button class="btn" id="rmGo">Preview</button></div></div>');
+    document.getElementById('rmCancel').onclick = closeOv;
+    wireFeeRow(function (r) { feeRate = r; }, document.getElementById('pop-ov'));
+    document.getElementById('rmGo').onclick = function () {
+      var err = document.getElementById('rmErr'); err.textContent = '';
+      var moveBase; try { moveBase = _parseU(document.getElementById('rmAmt').value, dec); } catch (e) { err.textContent = 'Invalid amount.'; return; }
+      if (BigInt(moveBase) <= BigInt(0) || BigInt(moveBase) > heldBase) { err.textContent = 'Amount exceeds balance.'; return; }
+      var to = lock ? null : (document.getElementById('rmTo').value || '').trim();
+      var blocks = lock ? parseInt(document.getElementById('rmBlocks').value, 10) : null;
+      if (!lock && !to) { err.textContent = 'Enter a recipient.'; return; }
+      if (lock && !(blocks >= 1 && blocks <= 65535)) { err.textContent = 'Lock blocks 1–65535.'; return; }
+      var res; try { res = C.runeSend ? (lock ? C.batlLock(Object.assign(_sendParams(), { runeId: ru.rune.id, runeInputs: ru.utxos, feeInputs: ctx.feeUtxos, moveAmount: moveBase, blocks: blocks, feeRate: feeRate })) : C.runeSend(Object.assign(_sendParams(), { runeId: ru.rune.id, runeInputs: ru.utxos, feeInputs: ctx.feeUtxos, moveAmount: moveBase, recipient: to, feeRate: feeRate }))) : null; } catch (e) { err.textContent = String(e.message || e).replace(/_/g, ' '); return; }
+      if (!res) { err.textContent = 'Engine unavailable.'; return; }
+      var rows = '<div class="sd-row"><span class="sd-k">Amount</span><span class="sd-v">' + esc(_fmtU(moveBase, dec)) + ' ' + esc(n.name.split(' ')[0]) + '</span></div>'
+        + '<div class="sd-row"><span class="sd-k">' + (lock ? 'Lock address' : 'To') + '</span><span class="sd-v" style="font-family:var(--mono);font-size:11px">' + esc(short(res.destAddress || to)) + '</span></div>'
+        + (lock ? '<div class="sd-row"><span class="sd-k">For</span><span class="sd-v">' + blocks.toLocaleString() + ' blocks</span></div>' : '');
+      _confirmBroadcast((lock ? 'Confirm time-lock' : 'Confirm send'), rows, lock ? '<b>⚠ No early unlock — ever.</b> Frozen on-chain until maturity.' : null, res);
+    };
+  }
+
+  async function brc20Flow(n, mode) {
+    if (!canSignBtc()) return;
+    var tick = n.tick || n.name, lock = mode === 'lock', from = curBtcAddress(), type = _sendParams().type;
+    if (lock && type !== 'taproot') { overlay('<div class="sd-sheet"><div class="p-name">⛓ Time-lock ' + esc(tick) + '</div><div class="p-hint">Switch to your Taproot address to lock.</div><div class="actions"><button class="btn" id="x">OK</button></div></div>'); document.getElementById('x').onclick = closeOv; return; }
+    overlay('<div class="sd-sheet"><div class="p-name">' + (lock ? '⛓ Time-lock ' : 'Send ') + esc(tick) + '</div><div class="p-hint">Loading transfer inscriptions…</div></div>');
+    var tr; try { tr = await fetch('api/btc/' + from + '/brc20-transferables?tick=' + encodeURIComponent(tick)).then(function (r) { return r.json(); }); } catch (e) { return; }
+    var list = tr.inscriptions || [];
+    if (!list.length) { overlay('<div class="sd-sheet"><div class="p-name">' + esc(tick) + '</div><div class="p-hint">No transferable ' + esc(tick) + '. BRC-20 available balance must be inscribed as a transfer inscription first (inscribe step is the next phase).' + (tr.capped ? ' Scanned your first ' + tr.scanned + ' inscriptions.' : '') + '</div><div class="actions"><button class="btn" id="x">OK</button></div></div>'); document.getElementById('x').onclick = closeOv; return; }
+    var ctx = await _feeAndSpendable(from, new Set(list.map(function (x) { return x.txid + ':' + x.vout; })));
+    var feeRate = (window.staggerFees ? staggerFees(ctx.fees) : ctx.fees).halfHourFee || 6, pick = 0;
+    var picks = list.map(function (x, i) { return '<label class="sd-row" style="cursor:pointer"><span class="sd-k"><input type="radio" name="brp" value="' + i + '"' + (i === 0 ? ' checked' : '') + '/> ' + esc(String(x.amount)) + ' ' + esc(tick) + '</span><span class="sd-v" style="font-family:var(--mono);font-size:10px">' + esc(short(x.inscriptionId)) + '</span></label>'; }).join('');
+    overlay('<div class="sd-sheet"><div class="p-name">' + (lock ? '⛓ Time-lock ' : 'Send ') + esc(tick) + '</div><div class="p-hint">Pick a transfer inscription:</div>' + picks
+      + (lock ? '<input id="brBlocks" class="p-in" type="number" min="1" max="65535" placeholder="Lock blocks (1–65535)" style="margin-top:6px"/>'
+             : '<input id="brTo" class="p-in" placeholder="Recipient address" spellcheck="false" style="margin-top:6px"/>')
+      + feeRowHtml(ctx.fees) + '<div id="brErr" class="p-err"></div>'
+      + '<div class="actions"><button class="btn ghost" id="brCancel">Cancel</button><button class="btn" id="brGo">Preview</button></div></div>');
+    document.getElementById('brCancel').onclick = closeOv;
+    document.getElementById('pop-ov').querySelectorAll('input[name="brp"]').forEach(function (r) { r.onchange = function () { pick = Number(r.value); }; });
+    wireFeeRow(function (r) { feeRate = r; }, document.getElementById('pop-ov'));
+    document.getElementById('brGo').onclick = function () {
+      var err = document.getElementById('brErr'); err.textContent = ''; var x = list[pick]; if (!x) { err.textContent = 'Pick an inscription.'; return; }
+      var to = lock ? null : (document.getElementById('brTo').value || '').trim(), blocks = lock ? parseInt(document.getElementById('brBlocks').value, 10) : null;
+      if (!lock && !to) { err.textContent = 'Enter a recipient.'; return; }
+      if (lock && !(blocks >= 1 && blocks <= 65535)) { err.textContent = 'Lock blocks 1–65535.'; return; }
+      if (!ctx.feeUtxos.length) { err.textContent = 'Need spendable BTC for the fee.'; return; }
+      var res; try { res = C.inscriptionSend(Object.assign(_sendParams(), { inscriptionUtxo: { txid: x.txid, vout: x.vout, value: x.value }, feeInputs: ctx.feeUtxos, recipient: to, lockBlocks: blocks, feeRate: feeRate })); } catch (e) { err.textContent = String(e.message || e).replace(/_/g, ' '); return; }
+      var rows = '<div class="sd-row"><span class="sd-k">Amount</span><span class="sd-v">' + esc(String(x.amount)) + ' ' + esc(tick) + '</span></div>'
+        + '<div class="sd-row"><span class="sd-k">' + (lock ? 'Lock address' : 'To') + '</span><span class="sd-v" style="font-family:var(--mono);font-size:11px">' + esc(short(res.recipient || to)) + '</span></div>'
+        + (lock ? '<div class="sd-row"><span class="sd-k">For</span><span class="sd-v">' + blocks.toLocaleString() + ' blocks</span></div>' : '');
+      _confirmBroadcast((lock ? 'Confirm time-lock' : 'Confirm send'), rows, lock ? '<b>⚠ No early unlock — ever.</b>' : null, res);
+    };
+  }
+
+  async function ordDetail(n) {
+    var ex = 'https://ordinals.com/inscription/' + encodeURIComponent(n.id), ro = !canSignBtc();
+    var isHtml = n.mime && /html|javascript|text\//i.test(n.mime);
+    var art = isHtml ? '<iframe class="nft-frame" sandbox="allow-scripts" scrolling="no" loading="lazy" style="width:100%;min-height:200px;border:0;border-radius:10px;background:#000" src="' + esc(n.img) + '"></iframe>'
+      : (n.img ? '<img class="sd-art" loading="lazy" src="' + esc(n.img) + '" style="max-width:100%;border-radius:10px"/>' : '<div class="p-hint">No preview.</div>');
+    overlay('<div class="sd-sheet"><div class="p-name" style="margin-bottom:8px">Ordinal ' + esc(n.title || '') + '</div>' + art
+      + '<div class="sd-row" data-copy="' + esc(n.id) + '"><span class="sd-k">Inscription</span><span class="sd-v" style="font-family:var(--mono);font-size:10px">' + esc(short(n.id)) + '</span></div>'
+      + '<div id="ordSat"><div class="p-hint">Checking sat rarity…</div></div>'
+      + '<div class="actions">' + (ro ? '' : '<button class="btn" id="ordSend">Send</button>') + '<a class="btn ghost" href="' + esc(ex) + '" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">ordinals.com ↗</a></div>'
+      + '<div class="actions"><button class="btn ghost" id="ordClose">Close</button></div></div>');
+    document.getElementById('ordClose').onclick = closeOv;
+    var cpy = document.getElementById('pop-ov').querySelector('[data-copy]'); if (cpy) cpy.onclick = function () { copy(cpy.getAttribute('data-copy'), cpy); };
+    var sb = document.getElementById('ordSend'); if (sb) sb.onclick = function () { closeOv(); inscriptionSendFlow(n); };
+    try {
+      var d = await fetch('api/ord/inscription/' + encodeURIComponent(n.id)).then(function (r) { return r.json(); });
+      var box = document.getElementById('ordSat'); if (!box) return;
+      var chips = (d.satributes || []).map(function (s) { return '<span style="display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--gold2);color:var(--gold2);margin:2px 4px 0 0">' + esc(String(s.name || s.value || '').replace(/_/g, ' ')) + '</span>'; }).join('');
+      box.innerHTML = (d.sat != null ? '<div class="sd-row"><span class="sd-k">Sat</span><span class="sd-v" style="font-family:var(--mono);font-size:11px">' + esc(String(d.sat)) + '</span></div>' : '') + (chips ? '<div class="sd-row"><span class="sd-k">Rarity</span><span class="sd-v">' + chips + '</span></div>' : '<div class="p-hint">Common sat.</div>');
+    } catch (e) { var b2 = document.getElementById('ordSat'); if (b2) b2.innerHTML = ''; }
+  }
+
+  async function inscriptionSendFlow(n) {
+    if (!canSignBtc()) return;
+    var from = curBtcAddress();
+    overlay('<div class="sd-sheet"><div class="p-name">Send inscription</div><div class="p-hint">Locating UTXO…</div></div>');
+    var iu; try { iu = await fetch('api/btc/' + from + '/inscription-utxo?id=' + encodeURIComponent(n.id)).then(function (r) { return r.json(); }); } catch (e) { return; }
+    var insUtxo = iu && iu.utxo;
+    if (!insUtxo) { overlay('<div class="sd-sheet"><div class="p-err">Couldn\'t find this inscription\'s UTXO here.</div><div class="actions"><button class="btn" id="x">Close</button></div></div>'); document.getElementById('x').onclick = closeOv; return; }
+    var ctx = await _feeAndSpendable(from, new Set([insUtxo.txid + ':' + insUtxo.vout]));
+    var feeRate = (window.staggerFees ? staggerFees(ctx.fees) : ctx.fees).halfHourFee || 6;
+    if (!ctx.feeUtxos.length) { overlay('<div class="sd-sheet"><div class="p-err">Need some spendable BTC here for the fee (the inscription\'s sats go to the recipient).</div><div class="actions"><button class="btn" id="x">Close</button></div></div>'); document.getElementById('x').onclick = closeOv; return; }
+    overlay('<div class="sd-sheet"><div class="p-name">Send ' + esc(n.title || 'inscription') + '</div>'
+      + '<div class="sd-row"><span class="sd-k">Postage</span><span class="sd-v">' + insUtxo.value.toLocaleString() + ' sats → recipient</span></div>'
+      + '<input id="isTo" class="p-in" placeholder="Recipient address" spellcheck="false"/>'
+      + feeRowHtml(ctx.fees) + '<div id="isErr" class="p-err"></div>'
+      + '<div class="actions"><button class="btn ghost" id="isCancel">Cancel</button><button class="btn" id="isGo">Preview</button></div></div>');
+    document.getElementById('isCancel').onclick = closeOv;
+    wireFeeRow(function (r) { feeRate = r; }, document.getElementById('pop-ov'));
+    document.getElementById('isGo').onclick = function () {
+      var err = document.getElementById('isErr'); err.textContent = ''; var to = (document.getElementById('isTo').value || '').trim();
+      if (!to) { err.textContent = 'Enter a recipient.'; return; }
+      var res; try { res = C.inscriptionSend(Object.assign(_sendParams(), { inscriptionUtxo: insUtxo, feeInputs: ctx.feeUtxos, recipient: to, feeRate: feeRate })); } catch (e) { err.textContent = String(e.message || e).replace(/_/g, ' '); return; }
+      var rows = '<div class="sd-row"><span class="sd-k">Inscription</span><span class="sd-v" style="font-family:var(--mono);font-size:10px">' + esc(short(n.id)) + '</span></div>'
+        + '<div class="sd-row"><span class="sd-k">To</span><span class="sd-v" style="font-family:var(--mono);font-size:11px">' + esc(short(to)) + '</span></div>'
+        + '<div class="sd-row"><span class="sd-k">Postage</span><span class="sd-v">' + res.inscriptionValue.toLocaleString() + ' sats</span></div>';
+      _confirmBroadcast('Confirm — send inscription', rows, null, res);
+    };
+  }
+
   function feeRowHtml(fees) {
     var f = staggerFees(fees);
     return '<div class="fee-row">'
