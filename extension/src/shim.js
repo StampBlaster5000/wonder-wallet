@@ -19,15 +19,16 @@
   // cross-origin, and a custom header would trip a CORS preflight the platform proxy rejects
   // (allow-headers is only Authorization/Content-Type). A query param is a "simple" request, so it
   // sails through CORS AND gives testnet its own cache-distinct URL (no mainnet/testnet collision).
-  function netMode() { try { return localStorage.getItem('ww:netmode') === 'testnet' ? 'testnet' : 'mainnet'; } catch (e) { return 'mainnet'; } }
-  function netParam(url) { return netMode() === 'testnet' ? (url + (url.indexOf('?') >= 0 ? '&' : '?') + 'network=testnet') : url; }
+  function netMode() { try { var v = localStorage.getItem('ww:netmode'); return (v === 'testnet' || v === 'ecx') ? v : 'mainnet'; } catch (e) { return 'mainnet'; } }
+  function netParam(url) { var m = netMode(); return m !== 'mainnet' ? (url + (url.indexOf('?') >= 0 ? '&' : '?') + 'network=' + m) : url; }
   function abs(u) { return netParam(reader() + '/' + String(u).replace(/^\.?\//, '')); }
   function isApi(u) { return typeof u === 'string' && /^api\//.test(u); }
   window.WWNetMode = {
     get: netMode,
     isTestnet: function () { return netMode() === 'testnet'; },
+    isEcx: function () { return netMode() === 'ecx'; }, // eCash (ECX) — Bitcoin-fork mainnet (coin 0')
     evm: function () { return netMode() === 'testnet' ? 'sepolia' : 'ethereum'; },
-    set: function (m) { try { localStorage.setItem('ww:netmode', m === 'testnet' ? 'testnet' : 'mainnet'); } catch (e) {} return netMode(); },
+    set: function (m) { try { localStorage.setItem('ww:netmode', (m === 'testnet' || m === 'ecx') ? m : 'mainnet'); } catch (e) {} return netMode(); },
   };
 
   var _fetch = window.fetch.bind(window);

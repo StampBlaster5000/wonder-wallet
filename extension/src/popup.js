@@ -9,6 +9,11 @@
   // testnet derives coin-type-1' BTC addresses (tb1…), routes reads to testnet4/Sepolia/
   // devnet (via the shim's x-ww-network header), maps EVM to Sepolia, and hides fiat.
   var NET = function () { return (window.WWNetMode && window.WWNetMode.isTestnet()) ? 'testnet' : 'mainnet'; };
+  // Raw network (mainnet|testnet|ecx) for the tx BUILDERS: buildSend treats 'ecx' as mainnet for
+  // derivation but applies the eCash replay nLockTime marker — so native sends MUST pass 'ecx', not NET()
+  // (which maps ecx→mainnet and would drop the marker).
+  var rawNet = function () { try { return (window.WWNetMode && window.WWNetMode.get()) || 'mainnet'; } catch (e) { return 'mainnet'; } };
+  var isEcx = function () { return (window.WWNetMode && window.WWNetMode.isEcx && window.WWNetMode.isEcx()) || false; };
   var isTN = function () { return NET() === 'testnet'; };
   var ethNet = function () { return isTN() ? 'sepolia' : 'ethereum'; };
   // Auto-thread the active network into WonderCore send/sign calls (opts-object + positional).
@@ -17,7 +22,7 @@
     ['send', 'buildUnsignedSend'].forEach(function (fn) {
       if (typeof C[fn] !== 'function') return;
       var o = C[fn].bind(C);
-      C[fn] = function (opts) { opts = opts || {}; if (opts.network == null) opts.network = NET(); return o(opts); };
+      C[fn] = function (opts) { opts = opts || {}; if (opts.network == null) opts.network = rawNet(); return o(opts); }; // rawNet → ECX marker fires
     });
     [['signCp', 7], ['signStamp', 5], ['signMessage', 3]].forEach(function (p) {
       var fn = p[0], idx = p[1]; if (typeof C[fn] !== 'function') return;
@@ -1497,7 +1502,16 @@
     if (!addr) { ASSETS = res; return renderAssetBody(); }
     try { if (!PRICES.bitcoin) PRICES = await fetch('api/prices').then(function (r) { return r.json(); }); } catch (e) {}
     try {
-      if (chain === 'btc') {
+      if (chain === 'btc' && isEcx()) {
+        // eCash (ECX): native balance from the ECX Esplora (shim tags ?network=ecx), eStamps + e-SRC-20
+        // from the ECX stampchain mirror. e-SRC-20 render as src20 rows (Send reuses renderSrc20Send →
+        // composes via ECX); eStamps are read-only grid tiles.
+        var de = await fetch('api/btc/' + encodeURIComponent(addr)).then(function (r) { return r.json(); }).catch(function () { return {}; });
+        res.native = (de.balanceSats || 0) / 1e8; res.usd = res.native * (PRICES.bitcoin || 0);
+        var ea = await fetch('api/ecx/' + encodeURIComponent(addr) + '/assets').then(function (r) { return r.json(); }).catch(function () { return {}; });
+        res.esrc20 = (ea.esrc20 || []).map(function (x) { return { name: x.tick, tick: x.tick, src20: true, amount: x.amount, img: x.img || null }; });
+        res.estamps = (ea.estamps || []).map(function (s) { return { title: 'eStamp #' + (s.estamp != null ? s.estamp : s.stamp), img: s.img ? proxied('api/img?url=' + encodeURIComponent(s.img)) : null, mime: s.mime || null, stamp: s.stamp, estamp: true, cpid: s.cpid, qty: s.qty }; });
+      } else if (chain === 'btc') {
         var d = await fetch('api/btc/' + encodeURIComponent(addr)).then(function (r) { return r.json(); });
         res.native = (d.balanceSats || 0) / 1e8; res.usd = res.native * (PRICES.bitcoin || 0);
         var a = await fetch('api/btc/' + encodeURIComponent(addr) + '/assets').then(function (r) { return r.json(); });
@@ -1559,9 +1573,10 @@
     ],
     eth: [ { key: 'tokens', label: 'Tokens', type: 'tok', src: 'tokens' }, { key: 'collectibles', label: 'NFTs', type: 'grid', src: 'collectibles' } ],
     sol: [ { key: 'tokens', label: 'Tokens', type: 'tok', src: 'tokens' }, { key: 'collectibles', label: 'NFTs', type: 'grid', src: 'collectibles' } ],
+    ecx: [ { key: 'esrc20', label: 'e-SRC-20', type: 'tok', src: 'esrc20' }, { key: 'estamps', label: 'eStamps', type: 'ord', src: 'estamps' } ],
   };
   function assetCats() {
-    var A = ASSETS || {}; var specs = ASSET_CATS[chain] || ASSET_CATS.btc;
+    var A = ASSETS || {}; var specs = (chain === 'btc' && isEcx()) ? ASSET_CATS.ecx : (ASSET_CATS[chain] || ASSET_CATS.btc);
     return specs.map(function (s) { return { key: s.key, label: s.label, type: s.type, src: s.src, pred: s.pred, items: (A[s.src] || []).filter(s.pred || function () { return true; }) }; });
   }
   function renderAssetTabs(cats, active) {
@@ -1636,7 +1651,7 @@
       body.querySelectorAll('[data-fung]').forEach(function (b) { b.onclick = function () { var t = srcArr[+b.dataset.fung]; if (t) batlAssetDetail(t); }; });
     } else if (active.type === 'ord') {
       // Ordinals — inscription grid; tap for detail (rare sats) + Send.
-      if (!active.items.length) { body.innerHTML = '<div class="empty">No Ordinals on this address.</div>'; return; }
+      if (!active.items.length) { body.innerHTML = '<div class="empty">No ' + esc(active.label) + ' on this address.</div>'; return; }
       var ofavs = loadFavs();
       srcArr.sort(function (a, b) { return (ofavs.has(favKey(b)) ? 1 : 0) - (ofavs.has(favKey(a)) ? 1 : 0); });
       body.innerHTML = '<div class="nft-grid">' + srcArr.map(function (n, i) {
@@ -1649,7 +1664,7 @@
         return '<div class="nft-cell" data-i="' + i + '" title="' + esc(n.title) + '">' + favB + media + badge + '<div class="nft-t"><span class="nft-tnum">' + esc(n.title) + '</span></div></div>';
       }).join('') + '</div>';
       body.querySelectorAll('.nft-fav[data-fav]').forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); var n = srcArr[+b.dataset.fav]; if (n) { toggleFav(n); renderAssetBody(); } }; });
-      body.querySelectorAll('.nft-cell').forEach(function (cell) { cell.onclick = function () { var n = srcArr[+cell.dataset.i]; if (n) ordDetail(n); }; });
+      body.querySelectorAll('.nft-cell').forEach(function (cell) { cell.onclick = function () { var n = srcArr[+cell.dataset.i]; if (!n) return; if (n.estamp) { try { window.open('https://ecx.stampchain.io/stamp/' + encodeURIComponent(n.stamp), '_blank'); } catch (e) {} } else ordDetail(n); }; });
       body.querySelectorAll('img[data-orderr]').forEach(function (img) { img.addEventListener('error', function () { var ph = document.createElement('span'); ph.className = 'nft-err'; ph.innerHTML = '<small>Couldn’t load</small>'; if (img.parentNode) img.parentNode.replaceChild(ph, img); }, { once: true }); });
     } else {
       if (!ASSETS.collectibles.length) { body.innerHTML = '<div class="empty">' + esc(ASSETS.note || ('No collectibles on this ' + CH[chain].name + ' address.')) + '</div>'; return; }
@@ -2650,6 +2665,7 @@
       + '<div class="adv-menu">'
       + opt('mainnet', 'Mainnet', 'The real Bitcoin / Ethereum / Solana networks')
       + opt('testnet', 'Testnet', 'testnet4 · Sepolia · devnet — free test coins, no value')
+      + opt('ecx', 'eCash (ECX)', 'Bitcoin Core fork · same address, separate ledger · eStamps + e-SRC-20')
       + '</div>'
       + (isTN() ? '<button class="btn" id="nmFaucet" style="margin-top:8px">🚰 Get test coins</button>' : '')
       + '<button class="btn ghost" id="nmClose" style="margin-top:8px">Close</button></div>');
