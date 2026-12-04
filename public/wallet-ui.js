@@ -1492,10 +1492,17 @@
   async function loadDashAssets(acc) {
     const seq = ++dashSeq; DASH_ASSETS = null;
     const ch = dashChain, addr = activeAddr(acc, ch);
+    const ecx = !!(window.WWNet && window.WWNet.isEcx()); // eCash (ECX) network — BTC address, ECX ledger
     const res = { tokens: [], collectibles: [], note: '' };
     if (!addr) { DASH_ASSETS = res; return renderDashAssets(acc); }
     try {
-      if (ch === 'btc') {
+      if (ch === 'btc' && ecx) {
+        // eCash (ECX): eStamps + e-SRC-20 from the ECX stampchain mirror. Native balance still comes from
+        // api/btc/:addr (auto-tagged ?network=ecx → ECX Esplora). No CP/ord/runes/brc20 on this network.
+        const ea = await fetch('api/ecx/' + encodeURIComponent(addr) + '/assets').then((r) => r.json()).catch(() => ({}));
+        res.esrc20 = (ea.esrc20 || []).map((x) => ({ kind: 'esrc20', name: x.tick, tick: x.tick, amount: x.amount, img: x.img ? ('api/img?url=' + encodeURIComponent(x.img)) : null }));
+        res.estamps = (ea.estamps || []).map((s) => ({ kind: 'estamp', title: 'eStamp #' + (s.estamp != null ? s.estamp : s.stamp), img: s.img ? ('api/img?url=' + encodeURIComponent(s.img)) : null, mime: s.mime || null, qty: s.qty, stamp: s.stamp, cpid: s.cpid }));
+      } else if (ch === 'btc') {
         const a = await fetch('api/btc/' + encodeURIComponent(addr) + '/assets').then((r) => r.json());
         const stampCpids = {}; (a.stamps || []).forEach((s) => { if (s.cpid) stampCpids[s.cpid] = 1; });
         (a.src20 || []).forEach((x) => res.tokens.push({ kind: 'src20', name: x.tick, amount: x.amount, img: x.img, tick: x.tick }));
@@ -1596,10 +1603,15 @@
       { key: 'tokens',       label: 'Tokens', type: 'tokens', src: 'tokens' },
       { key: 'collectibles', label: 'NFTs',   type: 'grid',   src: 'collectibles' },
     ],
+    // eCash (ECX) — the BTC chain on the ECX network shows eStamps + e-SRC-20 instead of the BTC asset set.
+    ecx: [
+      { key: 'esrc20',  label: 'e-SRC-20', type: 'tokens', src: 'esrc20' },
+      { key: 'estamps', label: 'eStamps',  type: 'grid',   src: 'estamps' },
+    ],
   };
   function dashCats() {
     const A = DASH_ASSETS || {};
-    const specs = CAT_SPECS[dashChain] || CAT_SPECS.btc;
+    const specs = (dashChain === 'btc' && window.WWNet && window.WWNet.isEcx()) ? CAT_SPECS.ecx : (CAT_SPECS[dashChain] || CAT_SPECS.btc);
     return specs.map((s) => ({ ...s, items: (A[s.src] || []).filter(s.pred || (() => true)) }));
   }
   function renderAssetTabs(acc, cats, active) {
@@ -1685,7 +1697,7 @@
         // Render by MIME, not by load failure: only genuine HTML / recursive stamps get the iframe + HTML
         // badge. Image stamps use <img>; a slow/errored image falls back to a neutral "couldn't load" state.
         const selfHtml = n.mime && /html|javascript|text\//i.test(n.mime);
-        const isHtmlStamp = n.stamp != null && selfHtml;
+        const isHtmlStamp = n.stamp != null && n.kind !== 'estamp' && selfHtml;
         const isHtmlOrd = n.kind === 'ord' && selfHtml;
         let media = ph, badge = '';
         if (isHtmlStamp) {
@@ -1695,12 +1707,12 @@
           media = `<iframe class="dnft-frame" sandbox="allow-scripts" scrolling="no" loading="lazy" src="${esc(n.img)}"></iframe>`;
           badge = `<span class="htmlbadge">${/html|javascript/i.test(n.mime) ? 'HTML' : 'TXT'}</span>`; // text/plain brc-20 inscriptions aren't HTML
         } else if (n.img) {
-          media = `<img loading="lazy"${n.stamp != null ? ` data-stamperr="${esc(String(n.stamp))}"` : (n.kind === 'ord' ? ' data-orderr="1"' : '')} src="${esc(n.img)}"/>`;
+          media = `<img loading="lazy"${(n.stamp != null && n.kind !== 'estamp') ? ` data-stamperr="${esc(String(n.stamp))}"` : ((n.kind === 'ord' || n.kind === 'estamp') ? ' data-orderr="1"' : '')} src="${esc(n.img)}"/>`;
         }
         return `<div class="dnft${nameCls}" data-i="${i}" title="${esc(n.title)}${n.qty != null ? ' · you hold ' + esc(String(n.qty)) : ''}">${favB}${star}${media}${badge}<div class="dnft-t"><span class="dnft-tnum">${n.compressed ? 'c·' : ''}${esc(n.title)}</span>${qtyTag}</div></div>`;
       }).join('')}</div>`;
       box.querySelectorAll('.dnft-fav[data-fav]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const n = srcArr[+b.dataset.fav]; if (!n) return; toggleFav(n); renderDashAssets(acc); }));
-      box.querySelectorAll('.dnft').forEach((cell) => (cell.onclick = () => { const n = srcArr[+cell.dataset.i]; if (!n) return; if (n.kind === 'name') nameDetailModal(n, acc); else if (n.stamp != null) stampDetailModal(n, acc); else if (n.kind === 'ord') ordDetailModal(n, acc); else nftDetailModal(n, acc); }));
+      box.querySelectorAll('.dnft').forEach((cell) => (cell.onclick = () => { const n = srcArr[+cell.dataset.i]; if (!n) return; if (n.kind === 'name') nameDetailModal(n, acc); else if (n.kind === 'estamp') estampDetailModal(n); else if (n.stamp != null) stampDetailModal(n, acc); else if (n.kind === 'ord') ordDetailModal(n, acc); else nftDetailModal(n, acc); }));
       // Inscription image failed to load → neutral "couldn't load" tile (never a broken-image icon).
       box.querySelectorAll('img[data-orderr]').forEach((img) => img.addEventListener('error', () => {
         const el2 = document.createElement('span'); el2.className = 'dnft-err'; el2.title = 'Preview didn’t load — click to open';
@@ -2070,6 +2082,22 @@
         catch (e3) { const be = $('#bcErr'); be.hidden = false; be.textContent = String(e3.message || e3); $('#bcGo').disabled = false; $('#bcGo').textContent = lock ? 'Lock it' : 'Broadcast'; }
       };
     };
+  }
+
+  // eStamp detail — a Bitcoin Stamp on the eCash (ECX) chain. Art via /api/img; link to the ECX explorer.
+  function estampDetailModal(n) {
+    const ex = 'https://ecx.stampchain.io/stamp/' + encodeURIComponent(n.stamp);
+    const art = n.img ? `<img class="stampd-art" loading="lazy" src="${esc(n.img)}" alt="${esc(n.title || 'eStamp')}"/>` : '<div class="fine" style="text-align:center;padding:30px">No preview.</div>';
+    modal(`<h3 class="m-title">${esc(n.title || 'eStamp')}</h3>
+      <div class="stampd">
+        ${art}
+        <div class="m-row"><span class="k">Stamp #</span><span class="v">${esc(String(n.stamp))}</span></div>
+        ${n.cpid ? `<div class="m-row" data-copy="${esc(n.cpid)}" title="Copy asset id"><span class="k">Asset</span><span class="vmono">${esc(n.cpid)}</span></div>` : ''}
+        ${n.qty != null ? `<div class="m-row"><span class="k">You hold</span><span class="vmono">${esc(mask(String(n.qty)))}</span></div>` : ''}
+        <div class="m-actions"><a class="m-act" href="${esc(ex)}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center;line-height:1.6">ecx.stampchain.io ↗</a></div>
+        <p class="fine" style="margin-top:8px">eStamp on the eCash (ECX) chain. Sending eStamps isn’t built in Wonder yet — read-only.</p>
+      </div>`);
+    const c = $('#wmodalCard'); const cpy = c.querySelector('[data-copy]'); if (cpy) cpy.onclick = () => copy(cpy.dataset.copy);
   }
 
   // ── Runes / BRC-20 detail — the two BATL-compatible fungibles. Detail page carries Send + Time-lock. ──
@@ -2664,12 +2692,17 @@
     return out;
   }
   async function flowSend(acc) {
+    // eCash (ECX): the send carries the replay marker automatically — flowSend calls C.send without an
+    // explicit network, so net-mode's patchCore injects network='ecx', and buildSend sets nLockTime +
+    // a non-final sequence (→ rejected as non-final on Bitcoin, so it can't replay onto BTC).
+    const isEcxSend = !!(window.WWNet && window.WWNet.isEcx());
     const isImp = acctKind === 'imported', useImpId = isImp ? impId : null;
     let sendType = curBtcType(), from = isImp ? impBtcAddr() : acc.bitcoin[sendType].address;
     let fees = { fastestFee: 10, halfHourFee: 6, hourFee: 3, economyFee: 2 };
     try { fees = await fetch('api/btc/fees').then((r) => r.json()); } catch (_) {}
-    const c = modal(`<h3 class="m-title">Send Bitcoin</h3>
+    const c = modal(`<h3 class="m-title">Send ${isEcxSend ? 'eCash (ECX)' : 'Bitcoin'}</h3>
       <div class="send-from" id="sFromAddr" title="Sending from your ${esc(BTC_LABEL[sendType] || 'Bitcoin')} address — set the address type on the wallet dashboard"><span class="sf-type">${esc(BTC_LABEL[sendType] || 'Bitcoin')}</span><span class="sf-addr">${esc(from)}</span></div>
+      ${isEcxSend ? '<div class="fine" style="color:#4aa3ff">⛓ eCash (ECX) — replay-protected (this transaction is rejected by Bitcoin, so it can\'t move your BTC).</div>' : ''}
       <div class="fine">Only <b>spendable</b> UTXOs are used — asset-bearing, frozen &amp; time-locked outputs are never spent.</div>
       <input id="sTo" class="m-in" placeholder="Address or name (bc1q… / 1… / bc1p… / satoshi.btc)" spellcheck="false" autocapitalize="off" />
       <div id="nameResolve" class="name-resolve" hidden></div>

@@ -8,6 +8,9 @@ const netctx = require('./netctx');
 const BASES = {
   mainnet: process.env.BTC_API || 'https://mempool.space/api',
   testnet: process.env.BTC_API_TESTNET || 'https://mempool.space/testnet4/api',
+  // eCash (ECX) — Blockstream-Esplora-compatible, same routes; native balance/UTXOs/fees/broadcast
+  // for the shared Bitcoin-format address resolve against the ECX ledger here.
+  ecx: process.env.ECX_ESPLORA || 'https://esplora.ecash.ninja',
 };
 const base = () => BASES[netctx.current()] || BASES.mainnet;
 

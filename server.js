@@ -26,6 +26,7 @@ const scan = require('./sources/scan');
 const ord = require('./sources/ordinals');
 const ordiscan = require('./sources/ordiscan');
 const unisat = require('./sources/unisat');
+const estamps = require('./sources/estamps');
 const activity = require('./sources/activity');
 const emblem = require('./sources/emblem');
 const netctx = require('./sources/netctx');
@@ -529,6 +530,14 @@ app.get('/api/ord/content/:id', limitMedia, wrap(async (req, res) => {
   const id = String(req.params.id);
   if (!/^[0-9a-f]{64}i\d+$/i.test(id)) { const e = new Error('bad_id'); e.status = 400; throw e; }
   await safeFetchStamp(`${ord.BASE}/content/${id}`, res);
+}));
+
+// eStamps (Bitcoin Stamps on the eCash/ECX chain) holdings for an address — ecx.stampchain.io indexer.
+// ECX reuses Bitcoin-format addresses, so okBtc validates. (eStamp art served via the existing /api/img proxy.)
+app.get('/api/ecx/:address/assets', limitProxy, wrap(async (req, res) => {
+  const address = String(req.params.address);
+  if (!okBtc(address)) { const e = new Error('invalid'); e.status = 400; throw e; }
+  res.json(await estamps.getAssets(address)); // { estamps, esrc20 }
 }));
 
 // Unified activity / transaction history (Counterparty + BTC + SRC-20, classified, with confirm state).

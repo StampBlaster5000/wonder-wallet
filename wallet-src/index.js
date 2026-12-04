@@ -318,6 +318,10 @@ function addTypedInput(tx, u, type, p, sequence, prevTxs) {
  * Build (and optionally sign) a P2WPKH send. Returns signed txhex OR an
  * unsigned PSBT (base64) for hardware/co-signing. RBF on by default.
  */
+// eCash (ECX) replay-protection locktime markers (LOCKTIME_THRESHOLD − 2 / − 1). An ECX send sets this
+// nLockTime WITH a non-final input sequence → Bitcoin rejects it as non-final (so it can't replay onto
+// BTC), while eCash short-circuits it to final and accepts it. Mainnet = −2; betanet/testnet = −1. (fast-facts §03)
+const ECX_LOCKTIME = { ecx: 499999998, 'ecx-testnet': 499999999 };
 function buildSend({ mnemonic, passphrase = '', account = 0, index = 0, type = 'nativeSegwit', wif = null, utxos, recipient, amountSats, feeRate, rbf = true, sendMax = false, sign = true, prevTxs = {}, network = 'mainnet' }) {
   const paths = btcPaths(network);
   if (!paths[type]) throw new Error('send_type_unsupported');
@@ -329,8 +333,9 @@ function buildSend({ mnemonic, passphrase = '', account = 0, index = 0, type = '
   const fromAddress = p.address;
   const recipVb = outVbForAddr(recipient, network), changeVb = OUT_VB[type] || 31; // WW-C15: size by real script type
   const sel = selectUtxos(utxos, amountSats, feeRate, sendMax, type, recipVb, changeVb);
-  const seq = rbf ? 0xfffffffd : 0xffffffff;
-  const tx = new btc.Transaction({});
+  const ecxLock = ECX_LOCKTIME[network] || 0;              // eCash (ECX) replay marker (0 = not ECX)
+  const seq = (rbf || ecxLock) ? 0xfffffffd : 0xffffffff;  // ECX MUST be non-final or the locktime is ignored → no replay protection
+  const tx = new btc.Transaction(ecxLock ? { lockTime: ecxLock } : {});
   for (const u of sel.selected) addTypedInput(tx, u, type, p, seq, prevTxs);
   const outAmount = sendMax ? sel.amount : amountSats;
   tx.addOutputAddress(recipient, BigInt(outAmount), net); // throws on invalid recipient
@@ -367,8 +372,9 @@ function buildUnsignedSend({ pubkey, type = 'nativeSegwit', utxos, recipient, am
   const fromAddress = p.address;
   const recipVb = outVbForAddr(recipient, network), changeVb = OUT_VB[type] || 31; // WW-C15
   const sel = selectUtxos(utxos, amountSats, feeRate, sendMax, type, recipVb, changeVb);
-  const seq = rbf ? 0xfffffffd : 0xffffffff;
-  const tx = new btc.Transaction({});
+  const ecxLock = ECX_LOCKTIME[network] || 0;              // eCash (ECX) replay marker (0 = not ECX)
+  const seq = (rbf || ecxLock) ? 0xfffffffd : 0xffffffff;  // ECX MUST be non-final or the locktime is ignored → no replay protection
+  const tx = new btc.Transaction(ecxLock ? { lockTime: ecxLock } : {});
   for (const u of sel.selected) addTypedInput(tx, u, type, p, seq, prevTxs);
   const outAmount = sendMax ? sel.amount : amountSats;
   tx.addOutputAddress(recipient, BigInt(outAmount), net); // throws on invalid recipient
@@ -1467,6 +1473,20 @@ function selfTest() {
           && r.recipient === runes.batlLockP2tr(mp.slice(7, 39), 144, 'mainnet').address;
       } catch (_) { return false; }
     })(),
+    // eCash (ECX) replay-safe send: the tx must carry nLockTime 499999998 AND ≥1 non-final input, so
+    // Bitcoin rejects it as non-final (can't replay onto BTC) while eCash accepts it. Both are required.
+    ecxSend: (() => {
+      try {
+        const u = [{ txid: 'aa'.repeat(32), vout: 0, value: 100000 }];
+        const r = buildSend({ mnemonic: M, type: 'nativeSegwit', network: 'ecx', utxos: u, recipient: a.bitcoin.nativeSegwit.address, amountSats: 20000, feeRate: 5 });
+        const tx = btc.Transaction.fromRaw(hex.decode(r.txhex), { allowUnknownOutputs: true, allowLegacyWitnessUtxo: true, disableScriptCheck: true });
+        let nonFinal = false; for (let i = 0; i < tx.inputsLength; i++) { if ((tx.getInput(i).sequence >>> 0) < 0xffffffff) { nonFinal = true; break; } }
+        // a mainnet send must NOT carry the marker (regression guard)
+        const btcR = buildSend({ mnemonic: M, type: 'nativeSegwit', network: 'mainnet', utxos: u, recipient: a.bitcoin.nativeSegwit.address, amountSats: 20000, feeRate: 5 });
+        const btcTx = btc.Transaction.fromRaw(hex.decode(btcR.txhex), { allowUnknownOutputs: true, allowLegacyWitnessUtxo: true, disableScriptCheck: true });
+        return !!r.txhex && tx.lockTime === 499999998 && nonFinal && btcTx.lockTime === 0;
+      } catch (_) { return false; }
+    })(),
   };
   checks.all = Object.values(checks).every(Boolean);
   return { checks, derived: a };
@@ -1480,7 +1500,7 @@ const WonderCore = {
   isCwPhrase, cwSeedHex, cwDeriveAddrs, // Counterwallet / FreeWallet legacy passphrase (Electrum-v1)
   send, signMessage, signMessageImported, signCp, signStamp, psbtInputs, decodeTxOutputs, addrHash, sendEvm, sendSol, sendSpl, sendCnft, ethPersonalSign, buildSend, buildUnsignedSend, signMessageBIP322, bip322SignWithKey, bsmSignWithKey, signCpPsbt, signStampPsbt, signEvm,
   personalSign, personalSignWithKey, buildSolTransfer, buildSplTransfer, buildCnftTransfer, erc20TransferData, erc20ApproveData, estimateVsize, buildHwSend, finalizeHwSend, txidOf,
-  ethSignTypedData, eip712Digest, signTypedDataWithKey, btcNet, btcPaths, runes, buildRuneMove, runeSend, batlLock, buildInscriptionSend, inscriptionSend, version: '0.12.0', // 0.12.0: Runes engine (Runestone codec) + Runes/BRC-20 BATL time-locks + Rune/Ordinal/BRC-20 transfers // 0.11.1: legacy inputs sign from a PSBT's own nonWitnessUtxo (no separate prevTxs needed) | 0.11.0: Counterwallet/FreeWallet passphrase support
+  ethSignTypedData, eip712Digest, signTypedDataWithKey, btcNet, btcPaths, runes, buildRuneMove, runeSend, batlLock, buildInscriptionSend, inscriptionSend, version: '0.12.1', // 0.12.1: eCash (ECX) replay-safe send (nLockTime marker + non-final seq) | 0.12.0: Runes engine + BATL time-locks + Rune/Ordinal/BRC-20 transfers // 0.11.1: legacy inputs sign from a PSBT's own nonWitnessUtxo (no separate prevTxs needed) | 0.11.0: Counterwallet/FreeWallet passphrase support
 };
 
 // SECURITY (audit H1/H3): expose only the minimal app API on `window` — NOT the raw-key

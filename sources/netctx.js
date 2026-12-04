@@ -15,7 +15,10 @@
 const { AsyncLocalStorage } = require('async_hooks');
 
 const als = new AsyncLocalStorage();
-const VALID = new Set(['mainnet', 'testnet']);
+// 'ecx' = eCash (Bitcoin Core fork) mainnet — SAME address format/derivation as Bitcoin mainnet (coin 0'),
+// only the upstream data source differs (ECX Esplora). So isTestnet() stays false for ecx; sources switch
+// their base URL on isEcx(). 'ecx-testnet' reserved (no public indexer yet).
+const VALID = new Set(['mainnet', 'testnet', 'ecx', 'ecx-testnet']);
 
 function normalize(n) {
   const s = String(n || '').toLowerCase();
@@ -33,5 +36,6 @@ function current() {
 }
 
 const isTestnet = () => current() === 'testnet';
+const isEcx = () => current() === 'ecx' || current() === 'ecx-testnet';
 
-module.exports = { runWith, current, isTestnet, normalize };
+module.exports = { runWith, current, isTestnet, isEcx, normalize };
