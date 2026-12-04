@@ -9,6 +9,11 @@ const netctx = require('./netctx');
 const BASES = {
   mainnet: process.env.CP_API || 'https://api.counterparty.io:4000/v2',
   testnet: process.env.CP_API_TESTNET || 'https://testnet4.counterparty.io:44000/v2',
+  // TODO(ecx): when the eCash counterparty:ecx node exposes a public CP Core API v2, add
+  //   ecx: process.env.CP_API_ECX || '<ecx CP v2 base>'
+  // + `base()` should return it on netctx.isEcx(). That drop-in un-gates eStamp (CP-asset) transfers on
+  // ECX (via the existing CpActions send flow); also verify whether that compose sets the replay nLockTime
+  // marker (the stampchain SRC-20 compose does; a raw CP-node compose may not → add marker enforcement).
 };
 const base = () => BASES[netctx.current()] || BASES.mainnet;
 

@@ -2,8 +2,12 @@
 'use strict';
 
 const { fetchJson, cacheGet, cacheSet } = require('./http');
+const netctx = require('./netctx');
 
 const BASE = process.env.STAMPS_API || 'https://stampchain.io/api/v2';
+// On the eCash (ECX) network, compose SRC-20 (e-SRC-20) against the ECX stampchain mirror, which is
+// ECX-aware and returns a PSBT already carrying the replay marker (nLockTime 499999998 + non-final seq).
+const composeBase = () => (netctx.isEcx() ? (process.env.ESTAMPS_API || 'https://ecx.stampchain.io/api/v2') : BASE);
 
 // SRC-20 emoji ticks are returned as literal escape strings (e.g. "\U0001f47d").
 // Decode \U + 8 hex (astral) and \u + 4 hex (BMP) into the real characters.
@@ -134,7 +138,7 @@ async function postStamp(pathname, body, timeout = 25000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const r = await fetch(`${BASE}/${pathname}`, {
+    const r = await fetch(`${composeBase()}/${pathname}`, {
       method: 'POST', signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
