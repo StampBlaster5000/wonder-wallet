@@ -94,7 +94,7 @@
         <div id="s_mintinfo" class="mintinfo" hidden></div>
         <label class="cpf"><span>Amount</span><input id="s_amt" class="m-in" type="number"/></label>`,
       transfer: `${tickField}
-        <label class="cpf"><span>Amount <span class="fine" id="s_availhint"></span></span><input id="s_amt" class="m-in" type="number"/></label>
+        <label class="cpf"><span>Amount <span class="fine" id="s_availhint"></span></span><div class="send-amt"><input id="s_amt" class="m-in" type="number"/><button type="button" class="mini" id="s_max_amt">Max</button></div></label>
         <label class="cpf"><span>To address or name.btc</span><input id="s_to" class="m-in" spellcheck="false" autocapitalize="off"/></label>
         <div id="s_nameres" class="name-resolve" hidden></div>`,
     };
@@ -107,7 +107,12 @@
       <div class="wbtns"><button class="primary" id="s_review">Review</button></div>`);
     $('#mintCard').querySelectorAll('[data-op]').forEach((b) => (b.onclick = () => src20Form(b.dataset.op)));
     $('#s_x').onclick = close;
-    if (op === 'transfer') { loadHoldings(); wireNameResolve('s_to', 's_nameres'); if (window.WonderBook) WonderBook.attach(document.getElementById('s_to'), 'btc'); } else wireTickCheck(op);
+    if (op === 'transfer') {
+      loadHoldings(); wireNameResolve('s_to', 's_nameres'); if (window.WonderBook) WonderBook.attach(document.getElementById('s_to'), 'btc');
+      // Max: fill the amount with the full held balance of the selected token (commas stripped → valid number input).
+      const maxBtn = $('#s_max_amt');
+      if (maxBtn) maxBtn.onclick = () => { const sel = $('#s_tick'); const h = (HOLDINGS || []).find((x) => x.tick === (sel && sel.value)); if (h) $('#s_amt').value = String(h.amount).replace(/,/g, ''); else if (sel) sel.focus(); };
+    } else wireTickCheck(op);
     $('#s_review').onclick = async () => {
       const s = $('#s_status'); s.hidden = false; s.className = 'statusline load'; s.textContent = 'Composing via stampchain…';
       try {

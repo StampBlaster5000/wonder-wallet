@@ -53,13 +53,22 @@
   }
 
   // ── 1. Outputs — BTC may only leave to change (source) or an explicitly-allowed / stated address ──
+  // SRC-20/Stamps use the OLGA encoding, which carries its payload in small **dust P2WSH "data" outputs**
+  // that are neither the source nor the recipient (unlike Counterparty, whose data rides a valueless
+  // OP_RETURN). For such data-carrier sends the caller sets intent.dustData, and we permit outputs at or
+  // below a tight dust ceiling (they can hold only negligible value) while STILL blocking any real,
+  // above-dust payment to an unexpected address. This mirrors minting.js's stampSpendSafe for the local
+  // path; plain BTC / Counterparty sends leave intent.dustData unset and stay strict.
+  const DATA_DUST_CEIL = 1000; // sats — OLGA data outputs are ~330; a siphon would be far larger
   function checkOutputs(c, intent) {
     const allowed = new Set();
     if (intent.from) allowed.add(String(intent.from).trim());
     (intent.allowed || []).forEach((a) => { if (a) allowed.add(String(a).trim()); });
     (intent.dests || []).forEach((a) => { if (a) allowed.add(String(a).trim()); }); // a classic send pays the dest as an output
+    const dustCeil = intent.dustData ? (Number(intent.dustCeil) || DATA_DUST_CEIL) : 0;
     for (const o of outputs(c)) {
       if (o.opReturn || !o.value || !o.address) continue; // CP data / valueless / undecodable → not a spendable payment
+      if (dustCeil && Number(o.value) <= dustCeil) continue; // OLGA/Stamp dust data output — negligible value, allowed
       if (!allowed.has(o.address)) throw vErr('bad_output', 'Aborted — the composed transaction pays BTC to an unexpected address (' + o.address + '). It may have been tampered with; nothing was signed.');
     }
     return true;

@@ -428,11 +428,12 @@
       <div class="fine">SRC-20 transfer · from <span class="vmono">${esc(from.slice(0, 14))}…</span></div>
       <div class="fine" style="margin:6px 0"><b>You hold:</b> ${esc(String(avail))} ${esc(tick)}</div>
       <input id="tTo" class="m-in" placeholder="Recipient address (bc1q… / 1… )" spellcheck="false" autocapitalize="off" />
-      <input id="tAmt" class="m-in" type="number" step="any" min="0" placeholder="Amount of ${esc(tick)}" />
+      <div class="send-amt"><input id="tAmt" class="m-in" type="number" step="any" min="0" placeholder="Amount of ${esc(tick)}" /><button type="button" class="mini" id="tMax">Max</button></div>
       <div class="fee-row" id="tFeeRow">${[['fastestFee', 'Fast'], ['halfHourFee', '30m'], ['hourFee', '1h'], ['economyFee', 'Econ']].map(([k, l], i) => `<button class="feeopt ${i === 1 ? 'on' : ''}" data-r="${fees[k] || 5}">${l} · ${fees[k] || '–'}</button>`).join('')}<input id="tFee" class="m-in fee-custom" type="number" min="0.1" step="0.1" placeholder="custom s/vB" /></div>
       <div id="tStatus" class="statusline" hidden></div>
       <div class="wbtns"><button class="ghost" id="mc">Cancel</button><button class="primary" id="tReview">Review</button></div>`);
     c.querySelector('#mc').onclick = closeModal;
+    $('#tMax').onclick = () => { $('#tAmt').value = String(avail).replace(/,/g, ''); }; // fill full held balance (commas stripped)
     c.querySelectorAll('.feeopt').forEach((b) => (b.onclick = () => { c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); b.classList.add('on'); feeRate = Number(b.dataset.r); $('#tFee').value = ''; }));
     $('#tFee').oninput = (e) => { if (e.target.value !== '') { const r = Number(e.target.value); if (r > 0) { feeRate = r; c.querySelectorAll('.feeopt').forEach((x) => x.classList.remove('on')); } } };
     if (window.WonderBook) WonderBook.attach($('#tTo'), 'btc');
@@ -468,7 +469,7 @@
     // recipient baked in, SIGHASH_ALL, fee sane) BEFORE the connected wallet signs. Inputs are the
     // external wallet's responsibility on connected flows, so checkInputs stays false — matching the
     // BTC (line ~360) and Counterparty (line ~506) connected paths.
-    c.querySelector('#tbSend').onclick = () => connSubmit($('#tbStatus'), r.hex, { from: CONN.address, dests: [to], allowed: [to], checkInputs: false });
+    c.querySelector('#tbSend').onclick = () => connSubmit($('#tbStatus'), r.hex, { from: CONN.address, dests: [to], allowed: [to], dustData: true, checkInputs: false }); // OLGA SRC-20 carries dust P2WSH data outputs — allow dust, still block real siphons
   }
   // Connected-wallet Counterparty asset send: compose via CP Core (server) → connected wallet signs + broadcasts.
   async function renderConnectedCpSend(t) {
