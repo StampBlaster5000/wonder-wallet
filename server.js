@@ -77,7 +77,7 @@ function enrichConnPsbt(psbtHex, values, scripts) {
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const VERSION = '0.35.0';
+const VERSION = '0.36.1'; // drives api/config → the Terminal verTag (app.js overwrites the static app.html value with this); keep in sync with public/app.html
 const PHASE = 'Beta';
 
 // ── Resilience & diagnostics ──────────────────────────────────────────────────────────────────
